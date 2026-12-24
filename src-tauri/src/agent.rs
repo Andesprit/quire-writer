@@ -56,6 +56,18 @@ pub fn inline_prompt(path: &str, instruction: &str, selected: &str, before: &str
     )
 }
 
+/// Asked of the chat's agent after every message, so each red mark can say why it is there. The
+/// page takes the block out of the answer (web/why.ts).
+pub const EXPLAIN: &str = "The writer sees each of your changes to a file as a red mark and accepts or rejects it. \
+If you changed files, end your last message with one code block whose language is marks, with one JSON object on a line for each change:\n\
+```marks\n\
+{\"file\": \"main.md\", \"was\": \"old words\", \"now\": \"new words\", \"why\": \"...\", \"kind\": \"...\"}\n\
+```\n\
+\"was\" and \"now\" are copied exactly from the file, only the words that changed (empty for words put in or taken out). \
+\"why\" is one short, plain sentence in the language of the writer's message. \
+\"kind\" is one to three words that fit in \"Do not change my ...\", the same for changes that are alike: spelling, word choice, sentence order. \
+Say nothing about this block. If you changed no file, leave it out.";
+
 /// What autocomplete asks: the writer's instructions (the page has the default ones), then the
 /// text around the cursor.
 pub fn complete_prompt(instructions: &str, path: &str, before: &str, after: &str) -> String {
@@ -72,6 +84,31 @@ pub fn check_prompt(instructions: &str, path: &str, text: &str) -> String {
          \"suggestion\" is the same words, corrected. \"reason\" is two to five words. Reply [] when nothing needs fixing.\n\n\
          Text:\n{text}",
         instructions.replace("{language}", language_name(path))
+    )
+}
+
+/// What a Smart document's voice is asked: who it is, what the writer wants, how to answer
+/// (the page reads the answer, so this part is not theirs to change), the document, the
+/// paragraph to comment on, and the talk about it so far when the writer replied.
+pub fn comment_prompt(voice: &str, brief: &str, path: &str, document: &str, paragraph: &str, thread: &str) -> String {
+    let brief = if brief.trim().is_empty() { "They have not said. Help them think." } else { brief.trim() };
+    let thread = if thread.trim().is_empty() {
+        "Leave ONE comment on the paragraph: the question they missed, a doubt about a claim, or the one thing they are stuck on. \
+         One to three short sentences in plain words. No praise, no summary."
+            .to_string()
+    } else {
+        format!("Your comment and the writer's replies so far:\n{}\n\nAnswer the writer's last reply in one to three short sentences.", thread.trim())
+    };
+    format!(
+        "You read a {} document ({path}) beside its writer and comment on it, as in the margin of a shared document. {voice}\n\
+         What the writer wants from you: {brief}\n\n\
+         {thread}\n\
+         Do not use any tools. Reply with ONLY a JSON object, no other text: {{\"quote\": \"...\", \"comment\": \"...\", \"rewrite\": \"...\"}}\n\
+         \"quote\" is copied exactly from the paragraph: the few words the comment is about. \
+         \"rewrite\" is new text to replace those words when a rewrite would help, else \"\".\n\n\
+         Document:\n{document}\n\n\
+         Paragraph:\n{paragraph}",
+        language_name(path)
     )
 }
 
@@ -309,6 +346,7 @@ pub struct Bridge {
     inline_lock: tokio::sync::Mutex<()>,
     complete_lock: tokio::sync::Mutex<()>,
     check_lock: tokio::sync::Mutex<()>,
+    comment_lock: tokio::sync::Mutex<()>,
     completions: AtomicU64,
     checks: AtomicU64,
     newest_completion: AtomicU64,
@@ -340,9 +378,9 @@ impl State {
         let ids = |k: &str, keep: fn(&Value) -> bool| -> HashSet<String> {
             list(self.options.get(k)).filter(|o| keep(o)).filter_map(|o| o["id"].as_str().map(String::from)).collect()
         };
-        let mut picks: Vec<(String, Value)> = if kind == "inline" {
-            // Inline edits follow the chat model and effort, never its mode (a
-            // permissive mode would let the inline session edit files).
+        let mut picks: Vec<(String, Value)> = if kind == "inline" || kind == "comment" {
+            // Inline edits and a Smart document's comments follow the chat model and effort,
+            // never its mode (a permissive mode would let the session edit files).
             let shared = ids("chat", |o| is_model(o) || is_effort(o));
             self.chosen.get("chat").into_iter().flatten().filter(|(k, _)| shared.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
         } else {
@@ -613,6 +651,14 @@ impl Bridge {
         Ok(strip_fences(&reply))
     }
 
+    pub async fn comment(&self, prompt: &str) -> Result<String, String> {
+        // One at a time: two prompts in one session would mix their replies. Unlike an inline
+        // edit, an older question is not dropped: it waits its turn.
+        let _one = self.comment_lock.lock().await;
+        let (_, reply) = self.prompt("comment", prompt).await?;
+        Ok(answer(&reply))
+    }
+
     pub async fn complete(&self, prompt: &str) -> Result<String, String> {
         let me = self.newest_completion.fetch_add(1, Relaxed) + 1;
         if self.complete_lock.try_lock().is_err() {
@@ -874,6 +920,12 @@ pub async fn inline_plain(model: &Plain, prompt: String) -> Result<String, Strin
     Ok(answer(&model.ask(&[prompt], (4096, 60), &NEWER).await?.unwrap_or_default()))
 }
 
+/// A Smart document's comments. Each question gets its answer: none replaces another.
+pub async fn comment_plain(model: &Plain, prompt: String) -> Result<String, String> {
+    let own = Notify::new(); // its own: a shared one would stop the older question
+    Ok(answer(&model.ask(&[prompt], (2048, 90), &own).await?.unwrap_or_default()))
+}
+
 static CHAT: Notify = Notify::const_new();
 
 /// The chat with a model that only answers. None: stopped.
@@ -1018,6 +1070,22 @@ mod tests {
         // Apple's model takes one text.
         assert_eq!(transcript(&talk[2..]), "Shorter, please.");
         assert_eq!(transcript(&talk), "Earlier in this conversation:\n\nWriter: Hi\n\nYou: Hello!\n\nNow:\nShorter, please.");
+    }
+
+    #[tokio::test]
+    async fn comments_with_an_api() {
+        let reply = r#"{"quote": "most people", "comment": "Most? What did your last ten customers pick?", "rewrite": ""}"#;
+        let (url, asked) = api(json!({"choices": [{"message": {"content": format!("```json\n{reply}\n```")}}]})).await;
+        let prompt = comment_prompt("You are the Investor.", "", "main.md", "# Pricing\n\nmost people pick annual", "most people pick annual", "");
+        assert!(prompt.contains("Markdown document (main.md)") && prompt.contains("You are the Investor."), "{prompt}");
+        assert!(prompt.contains("They have not said.") && prompt.contains("Leave ONE comment"), "{prompt}");
+        assert!(prompt.ends_with("Paragraph:\nmost people pick annual"), "{prompt}");
+        assert_eq!(comment_plain(&model("openai", &url, ""), prompt).await.unwrap(), reply);
+        assert_eq!(asked.await.unwrap().1["max_completion_tokens"], 2048);
+        // A reply in a thread answers the writer's last word instead of starting over.
+        let prompt = comment_prompt("", "Be brutal.", "main.md", "d", "p", "You: Most?\nWriter: Three of ten.");
+        assert!(prompt.contains("What the writer wants from you: Be brutal.") && prompt.contains("Writer: Three of ten.\n\nAnswer the writer's last reply"), "{prompt}");
+        assert!(!prompt.contains("Leave ONE comment"), "{prompt}");
     }
 
     // Needs Apple's model on this Mac and the bridge on PATH: cargo test -- --ignored

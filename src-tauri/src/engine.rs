@@ -125,10 +125,14 @@ fn with_project<T>(file: &Path, root: &Path, typed: &BTreeMap<String, String>, r
         }
     };
     project.main = main;
+    let mut before = std::mem::take(&mut project.typed);
     project.typed = typed.iter().filter_map(|(path, text)| {
         let path = VirtualPath::virtualize(root, &root.join(path)).ok()?;
         let id = RootedPath::new(VirtualRoot::Project, path).intern();
-        Some((id, Source::new(id, text.clone())))
+        // The text checked last, changed in place: what did not change is not worked out again.
+        let mut source = before.remove(&id).unwrap_or_else(|| Source::new(id, String::new()));
+        source.replace(text);
+        Some((id, source))
     }).collect();
     let result = run(&project);
     typst::comemo::evict(10);

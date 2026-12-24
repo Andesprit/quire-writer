@@ -1,6 +1,7 @@
 // The chat with the agent: messages, tool calls, permission questions and turns, each turn
 // with its "Restore files" button.
 import { $, ask, esc, fileIcon, icon } from "./ui"
+import { splitNotes, type Note } from "./why"
 
 // What the chat needs from the rest of the page. main.ts connects it at start.
 type Host = {
@@ -9,6 +10,7 @@ type Host = {
   save: () => void // the open file, before the agent reads it
   working: (busy: boolean) => void // the agent status in the status bar
   show: () => void // open the chat panel
+  notes: (notes: Note[]) => void // why the agent changed what it changed
 }
 let host: Host
 export function connectChat(h: Host) {
@@ -119,17 +121,25 @@ chatInput.onkeydown = (e) => {
 }
 $("stop").onclick = () => host.send({ type: "cancel" })
 
+// The message is whole: its notes go to the marks.
+function endBubble() {
+  const { text, notes } = splitNotes(bubble?.text ?? "")
+  if (notes.length) host.notes(notes)
+  if (bubble && !text.trim()) bubble.el.remove()
+  bubble = null
+}
+
 export function onUpdate(u: any) {
   const kind = u.sessionUpdate
   if (kind === "agent_message_chunk" && u.content?.type === "text") {
     bubble ??= { el: add("msg agent"), text: "" }
     bubble.text += u.content.text
     const stick = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80
-    bubble.el.innerHTML = md(bubble.text)
+    bubble.el.innerHTML = md(splitNotes(bubble.text).text)
     if (stick) messages.scrollTop = messages.scrollHeight
     return
   }
-  bubble = null
+  endBubble()
   if (kind === "agent_thought_chunk" && u.content?.type === "text") {
     const last = messages.lastElementChild as HTMLElement | null
     const el = last?.matches("details.thought")
@@ -204,7 +214,7 @@ export function onTurnStart(turn: number, text: string) {
 
 // `plain`: an API or Apple's model answered, and changed no files.
 export function onTurnEnd(turn: number, stop: string, plain = false) {
-  bubble = null
+  endBubble()
   setRunning(false)
   const r = messages.querySelector<HTMLElement>(`[data-turn="${turn}"] .restore`)
   if (r) r.hidden = plain

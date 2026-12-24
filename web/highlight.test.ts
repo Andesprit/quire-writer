@@ -7,6 +7,7 @@ const lines = html.split("\n")
 assert.equal(lines.length, 5, "one output line per input line")
 assert.match(lines[0], /^<span class="tk-keyword">#set<\/span> page\(a: <span class="tk-string">"x"<\/span>\)$/)
 assert.equal(lines[1], '<span class="tk-heading">= Title</span>')
+assert.equal(highlightHTML("== Birds <birds>", "typst"), '<span class="tk-heading">== Birds</span> <span class="tk-label">&lt;birds&gt;</span>')
 assert.match(lines[2], /<span class="tk-label">@fig<\/span>.*<span class="tk-math">\$<\/span><span class="tk-math">x\^2<\/span><span class="tk-math">\$<\/span>.*<span class="tk-label">&lt;lbl&gt;<\/span>/)
 assert.equal(lines[3], '<span class="tk-comment">// note</span>')
 assert.match(lines[4], /tk-strong">\*bold\*.*tk-emphasis">_it_.*tk-raw">`raw`/)
@@ -22,7 +23,7 @@ assert.match(tex[4], /tk-math">\\end\{equation\}<\/span>.*tk-strong">\\textbf\{b
 // underscores inside words that are not emphasis.
 const md = highlightHTML("---\ntitle: X\n---\n# Head {#sec-a}\n```{r}\n# not a heading\n```\nsee @sec-a, [@key] and snake_case_name $x$", "quarto").split("\n")
 assert.equal(md[1], '<span class="tk-keyword">title:</span><span class="tk-string"> X</span>')
-assert.equal(md[3], '<span class="tk-heading"># Head {#sec-a}</span>')
+assert.equal(md[3], '<span class="tk-heading"># Head</span> <span class="tk-label">{#sec-a}</span>')
 assert.equal(md[5], '<span class="tk-raw"># not a heading</span>')
 assert.match(md[7], /tk-label">@sec-a<\/span>.*tk-label">\[@key\]<\/span> and snake_case_name <span class="tk-math">\$x\$/)
 // A rule further down is not front matter.

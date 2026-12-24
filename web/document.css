@@ -9,16 +9,42 @@
   --rule: #e3e6ea;
   --tint: #f5f6f8;
   --accent: #2457c5;
+  --link-line: rgb(36 87 197 / 0.35);
+  --page: #fff;
+  --code: #f6f8fa;
+  --quote: #3c444f;
+  --wash: #f7f9fc;
+  --stripe: #fafbfc;
+  --rule-strong: #c9ced6;
+  --mark: #fff1a8;
   --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
-html { background: #fff; }
+/* Only the preview inside the app, in a dark look. An export is always a white page. */
+:root[data-night] {
+  color-scheme: dark;
+  --text: #d5dce2;
+  --strong: #f3f6f8;
+  --muted: #97a5b1;
+  --rule: rgb(255 255 255 / 0.12);
+  --tint: rgb(255 255 255 / 0.07);
+  --accent: #7cc3e0;
+  --link-line: rgb(124 195 224 / 0.4);
+  --page: #1a2027;
+  --code: rgb(255 255 255 / 0.04);
+  --quote: #b9c4cd;
+  --wash: rgb(255 255 255 / 0.04);
+  --stripe: rgb(255 255 255 / 0.03);
+  --rule-strong: rgb(255 255 255 / 0.26);
+  --mark: #5c4b14;
+}
+html { background: var(--page); }
 body {
   max-width: 42rem;
   margin: 0 auto;
   padding: 56px 32px 120px;
   color: var(--text);
-  background: #fff;
+  background: var(--page);
   font: 17px/1.7 Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif;
   font-kerning: normal;
   text-rendering: optimizeLegibility;
@@ -43,7 +69,7 @@ h5, h6 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; 
 #title-block-header { margin-bottom: 2.6em; }
 .subtitle { margin: -0.3em 0 0.6em; font: 1.2em/1.4 var(--sans); color: var(--muted); }
 .author, .date { margin: 0.15em 0; font: 0.95em var(--sans); color: var(--muted); }
-body > :first-child, #doc > :first-child { margin-top: 0; }
+body > :first-child, #doc > :first-child, #doc > :first-child > :first-child { margin-top: 0; }
 
 p, ul, ol, dl, blockquote, pre, table, figure, .sourceCode { margin: 0 0 1.15em; }
 ul, ol { padding-left: 1.5em; }
@@ -51,9 +77,9 @@ li { margin: 0.3em 0; }
 li > ul, li > ol, li > p { margin: 0.3em 0; }
 li::marker { color: var(--muted); }
 strong, b { font-weight: 700; color: var(--strong); }
-a { color: var(--accent); text-decoration: underline; text-decoration-color: rgb(36 87 197 / 0.35); text-underline-offset: 0.18em; }
+a { color: var(--accent); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 0.18em; }
 a:hover { text-decoration-color: currentColor; }
-mark { padding: 0 0.15em; background: #fff1a8; border-radius: 3px; }
+mark { padding: 0 0.15em; color: inherit; background: var(--mark); border-radius: 3px; }
 hr { height: 1px; margin: 2.6em 0; border: 0; background: var(--rule); }
 
 code, kbd, samp, pre { font-family: var(--mono); }
@@ -63,7 +89,7 @@ pre {
   overflow-x: auto;
   font-size: 0.84em;
   line-height: 1.55;
-  background: #f6f8fa;
+  background: var(--code);
   border: 1px solid var(--rule);
   border-radius: 10px;
 }
@@ -73,8 +99,8 @@ blockquote {
   margin-left: 0;
   margin-right: 0;
   padding: 0.7em 1.2em;
-  color: #3c444f;
-  background: #f7f9fc;
+  color: var(--quote);
+  background: var(--wash);
   border-left: 4px solid var(--accent);
   border-radius: 0 8px 8px 0;
 }
@@ -88,8 +114,8 @@ figcaption, caption { margin-top: 0.7em; font: 0.86em/1.5 var(--sans); color: va
 
 table { border-collapse: collapse; font: 0.9em/1.5 var(--sans); font-variant-numeric: tabular-nums; }
 th, td { padding: 0.55em 0.95em; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
-thead th, tr:first-child > th { font-weight: 600; color: var(--strong); background: var(--tint); border-bottom: 2px solid #c9ced6; }
-tbody tr:nth-child(even) > td { background: #fafbfc; }
+thead th, tr:first-child > th { font-weight: 600; color: var(--strong); background: var(--tint); border-bottom: 2px solid var(--rule-strong); }
+tbody tr:nth-child(even) > td { background: var(--stripe); }
 
 math[display="block"], .katex-display { margin: 1.3em 0; overflow-x: auto; overflow-y: hidden; }
 .footnotes { margin-top: 3em; padding-top: 1em; font-size: 0.88em; color: var(--muted); border-top: 1px solid var(--rule); }

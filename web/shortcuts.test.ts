@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import { DOC_SHORTCUTS, HINTS, SHORTCUTS, docShortcut, filterShortcuts, keyCaps, keysForCommand, keyText, placeKey } from "./shortcuts.ts"
+import { DOC_SHORTCUTS, SHORTCUTS, docShortcut, filterShortcuts, keyCaps, keysForCommand, keyText, placeKey } from "./shortcuts.ts"
 
 const ids = SHORTCUTS.map((s) => s.id)
 assert.equal(new Set(ids).size, ids.length, "ids are unique")
-for (const h of HINTS) assert.ok(ids.includes(h), "hint " + h)
 
 // Each window-level row matches its own key press, and no other row.
 const press = (key: string, shiftKey = false) => ({ key, shiftKey, metaKey: true, ctrlKey: false, altKey: false })
@@ -35,6 +34,7 @@ assert.equal(keysForCommand("sections", false), "Ctrl+⇧O")
 assert.equal(keysForCommand("export", true), undefined)
 assert.deepEqual(keyCaps(SHORTCUTS.find((s) => s.id === "commands")!, true), ["⌘", "⇧", "P"])
 assert.deepEqual(keyCaps(SHORTCUTS.find((s) => s.id === "rename")!, true), ["F2"])
+assert.deepEqual(keyCaps(SHORTCUTS.find((s) => s.id === "item-menu")!, true), ["⇧", "F10"])
 assert.deepEqual(keyCaps(SHORTCUTS.find((s) => s.id === "prev-problem")!, true), ["⇧", "F8"])
 assert.deepEqual(keyCaps(SHORTCUTS.find((s) => s.id === "prev-problem")!, false), ["Shift+", "F8"])
 assert.ok(filterShortcuts("find", true).length >= 4)

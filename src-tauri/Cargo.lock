@@ -3833,11 +3833,12 @@ dependencies = [
 
 [[package]]
 name = "quire"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "libc",
  "notify",
+ "objc2",
  "percent-encoding",
  "portable-pty",
  "regex",

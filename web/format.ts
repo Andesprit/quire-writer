@@ -1,10 +1,9 @@
 // The formatting bar and its shortcuts: markup for the open file's language, written into the
 // text field around the selection or at the caret.
 import type { Lang } from "./highlight"
+import { ta } from "./editor"
 import { texHeadingOf, texRelevel } from "./sections"
 import { $, icon } from "./ui"
-
-const ta = $<HTMLTextAreaElement>("text")
 
 // The editor's edit (it keeps undo, and the caret where agent changes land) and the box that
 // cites by DOI. main.ts connects both at start.
@@ -237,29 +236,26 @@ const SYNTAX: Partial<Record<Lang, Syntax>> = {
 }
 export const syntaxOf = (lang: Lang) => SYNTAX[lang]
 
-type Fmt = { icon: string; label: string; keys?: string; run: () => void } | "|"
-function formats(sx: Syntax): Fmt[] {
+type Fmt = { icon: string; label: string; keys?: string; words?: string; run: () => void }
+/** Everything that can be written into this kind of document. */
+export function formats(sx: Syntax): Fmt[] {
   return [
-    { icon: "bold", label: "Bold", keys: "Cmd+B", run: () => wrap(...sx.bold, "bold text") },
-    { icon: "italic", label: "Italic", keys: "Cmd+I", run: () => wrap(...sx.italic, "italic text") },
+    { icon: "bold", label: "Bold", keys: "⌘B", run: () => wrap(...sx.bold, "bold text") },
+    { icon: "italic", label: "Italic", keys: "⌘I", run: () => wrap(...sx.italic, "italic text") },
     { icon: "code", label: "Code", run: () => wrap(...sx.code, "code") },
-    "|",
-    { icon: "symbol-operator", label: "Inline math", run: () => wrap(...sx.math, "x") },
-    { icon: "symbol-numeric", label: "Math block", run: () => insertBlock(sx.mathBlock, "x") },
-    "|",
+    { icon: "symbol-operator", label: "Math in the line", words: "formula inline", run: () => wrap(...sx.math, "x") },
+    { icon: "symbol-numeric", label: "Equation", words: "math formula block", run: () => insertBlock(sx.mathBlock, "x") },
     { icon: "list-unordered", label: "Bullet list", run: sx.bullet },
     { icon: "list-ordered", label: "Numbered list", run: sx.numbered },
     { icon: "quote", label: "Quote", run: sx.quote },
-    "|",
     { icon: "link", label: "Link", run: () => link(sx) },
     { icon: "mention", label: `Citation or reference (${sx.cite})`, run: () => insertAt(sx.cite, "key") },
     { icon: "library", label: "Cite by DOI or arXiv ID", run: () => openCite() },
     ...(sx.label ? [{ icon: "tag", label: `Label (${sx.label})`, run: () => insertAt(sx.label!, "name") }] : []),
     { icon: "note", label: "Footnote", run: () => (hasSelection() ? wrap(...sx.footnote, "") : insertAt(sx.footnote.join("Footnote text"), "Footnote text", false)) },
-    "|",
-    { icon: "file-media", label: "Figure", run: () => pickPicture() || insertBlock(sx.figure, "image.png") },
+    { icon: "file-media", label: "Figure", words: "image picture photo", run: () => pickPicture() || insertBlock(sx.figure, "image.png") },
     { icon: "table", label: "Table", run: () => insertBlock(sx.table, "Header") },
-    { icon: "comment", label: "Comment out", keys: "Cmd+/", run: sx.comment },
+    { icon: "comment", label: "Comment out", keys: "⌘/", run: sx.comment },
   ]
 }
 export const FORMAT_KEYS: Record<string, (sx: Syntax) => void> = {
@@ -268,38 +264,23 @@ export const FORMAT_KEYS: Record<string, (sx: Syntax) => void> = {
   "/": (sx) => sx.comment(),
 }
 
-// Rebuilt when the open file's language changes. Plain text files get no bar. In review mode
-// the buttons are off: the text field they edit is hidden. A narrow editor wraps the bar onto
-// a second row, so every button stays in view.
+// The four marks a writer reaches for on selected words; the rest are in "/" and the search box.
+const ON_SELECTION = /^(Bold|Italic|Link|Citation)/
 let barLang: Lang | null = null
-export function buildFormatBar(lang: Lang, review: boolean) {
+export function buildFormatBar(lang: Lang) {
   if (barLang === lang) return
   barLang = lang
-  const bar = $("format-bar")
-  bar.replaceChildren()
   const sx = syntaxOf(lang)
-  if (!sx) return
-  const heading = document.createElement("select")
-  heading.id = "fmt-heading"
-  heading.className = "ghost-select"
-  heading.title = "Text style (Cmd+Option+0 to 4)"
-  heading.append(new Option("Text", "0"), ...[1, 2, 3, 4].map((n) => new Option(`Heading ${n}`, String(n))))
-  heading.onchange = () => setHeading(sx, Number(heading.value))
-  heading.disabled = review
-  bar.append(heading, Object.assign(document.createElement("span"), { className: "sep" }))
-  for (const f of formats(sx)) {
-    if (f === "|") {
-      bar.append(Object.assign(document.createElement("span"), { className: "sep" }))
-      continue
-    }
-    const b = document.createElement("button")
-    b.className = "icon-btn"
-    b.title = f.keys ? `${f.label} (${f.keys})` : f.label
-    b.setAttribute("aria-label", f.label)
-    b.innerHTML = icon(f.icon)
-    b.onmousedown = (e) => e.preventDefault() // keep the text selection
-    b.onclick = f.run
-    b.disabled = review
-    bar.append(b)
-  }
+  $("format-bar").replaceChildren(
+    ...(sx ? formats(sx) : []).filter((f) => ON_SELECTION.test(f.label)).map((f) => {
+      const b = document.createElement("button")
+      b.type = "button"
+      b.className = "icon-btn"
+      b.title = f.keys ? `${f.label} (${f.keys})` : f.label
+      b.setAttribute("aria-label", f.label)
+      b.innerHTML = icon(f.icon)
+      b.onclick = f.run
+      return b
+    }),
+  )
 }

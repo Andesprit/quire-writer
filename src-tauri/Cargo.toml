@@ -1,7 +1,7 @@
 [package]
 name = "quire"
 # The app's version (tauri.conf.json has none). A release is the git tag v<version>.
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -9,6 +9,9 @@ license = "GPL-3.0-or-later"
 # Windows and Linux. (The Mac asks osascript.)
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-dialog = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6" # one method for the app's delegate: ask before the Mac quits it (main.rs)
 
 [target."cfg(windows)".dependencies]
 portable-pty = "0.9.0"

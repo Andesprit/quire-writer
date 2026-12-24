@@ -26,9 +26,10 @@ export function ask(title: string, body: string, ok?: string, command?: string, 
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue), { once: true }))
 }
 
-export function toast(message: string, kind: "error" | "info" = "error", actions: { label: string; run: () => void }[] = []): HTMLElement {
+// With `stay`, the notice waits for one of its buttons: newer notices never push it out.
+export function toast(message: string, kind: "error" | "info" = "error", actions: { label: string; run: () => void }[] = [], stay = false): HTMLElement {
   const el = document.createElement("div")
-  el.className = "toast"
+  el.className = `toast${stay ? " stay" : ""}`
   el.innerHTML = `${icon(kind === "error" ? "error" : "info")}<div class="text"><span></span><div class="toast-actions"></div></div><button class="icon-btn small" title="Close">${icon("close")}</button>`
   el.querySelector(".text span")!.textContent = message
   for (const a of actions) {
@@ -44,8 +45,9 @@ export function toast(message: string, kind: "error" | "info" = "error", actions
   el.querySelector<HTMLElement>(".icon-btn")!.onclick = () => el.remove()
   const list = $("toasts")
   list.append(el)
-  while (list.children.length > 3) list.firstElementChild!.remove()
-  if (kind === "info") setTimeout(() => el.remove(), 6000)
+  const old = list.querySelectorAll(".toast:not(.stay)")
+  for (let i = 0; i < old.length - 3; i++) old[i].remove()
+  if (kind === "info" && !stay) setTimeout(() => el.remove(), 6000)
   return el
 }
 

@@ -9,29 +9,24 @@
   <link rel="stylesheet" href="./themes.css" />
 </head>
 <body>
-  <div id="app" class="no-chat">
+  <div id="app" class="no-chat no-sidebar">
     <header id="titlebar">
-      <span class="app-name" id="app-name">Quire</span>
-      <span id="window-title" class="window-title"></span>
-      <div class="title-actions">
-        <button class="icon-btn" id="open-quick" title="Quick open files (Cmd+P)" aria-label="Quick open files"><i class="codicon codicon-go-to-file"></i></button>
-        <button class="icon-btn" id="toggle-sidebar" title="Toggle explorer (Cmd+Shift+E)" aria-pressed="true"><i class="codicon codicon-layout-sidebar-left"></i></button>
-        <button class="icon-btn" id="toggle-preview" title="Toggle preview (Cmd+\)" aria-pressed="true"><i class="codicon codicon-open-preview"></i></button>
-        <button class="icon-btn" id="toggle-chat" title="Toggle chat (Cmd+J)" aria-pressed="false"><i class="codicon codicon-layout-sidebar-right"></i></button>
+      <button class="icon-btn" id="toggle-sidebar" title="Files (Cmd+Shift+E)" aria-pressed="false"><i class="codicon codicon-list-flat"></i></button>
+      <div id="tab" hidden>
+        <span id="tab-name"></span>
+        <span class="muted" id="sb-saved" role="status"></span>
       </div>
+      <span class="spacer"></span>
+      <button class="bar-btn red" id="sb-review" hidden title="Go to the next change (Cmd+Option+Down)"><span id="sb-review-text"></span></button>
+      <button class="bar-btn" id="find" title="Find a file, a heading or a command (Cmd+P)"><i class="codicon codicon-search"></i><span>Find anything</span><kbd>&#8984;P</kbd></button>
+      <button class="bar-btn" id="toggle-preview" title="Show or hide the preview (Cmd+\)" aria-pressed="true"><i class="codicon codicon-open-preview"></i><span>Preview</span></button>
+      <button class="bar-btn" id="toggle-chat" title="Chat with the agent (Cmd+J)" aria-pressed="false"><span id="sb-agent"></span></button>
+      <button class="icon-btn" id="more" title="Writing tools and settings" aria-haspopup="menu"><i class="codicon codicon-ellipsis"></i></button>
     </header>
 
-    <nav id="activitybar" aria-label="Views">
-      <button class="activity active" id="act-explorer" title="Explorer (Cmd+Shift+E)"><i class="codicon codicon-files"></i></button>
-      <button class="activity" id="act-search" title="Search (Cmd+Shift+F)" aria-label="Search in project"><i class="codicon codicon-search"></i></button>
-      <button class="activity" id="act-chat" title="Chat (Cmd+J)"><i class="codicon codicon-comment-discussion"></i></button>
-      <div class="spacer"></div>
-      <button class="activity" id="theme" title="Color theme" aria-haspopup="menu"><i class="codicon codicon-color-mode"></i></button>
-    </nav>
-
-    <aside id="sidebar" aria-label="Explorer">
-      <div class="pane-title"><span id="pane-name">Explorer</span></div>
+    <aside id="sidebar" aria-label="Files">
       <div id="search-view" role="search" aria-label="Search in project">
+        <div class="section-head"><span>Search</span><button class="icon-btn small" id="search-close" title="Back to the files (Escape)" aria-label="Back to the files"><i class="codicon codicon-close"></i></button></div>
         <div class="find-field">
           <input id="search-query" aria-label="Search in project" placeholder="Search" spellcheck="false" autocomplete="off" aria-describedby="search-count" />
           <div class="find-options">
@@ -49,21 +44,13 @@
         <div id="search-results" role="listbox" aria-label="Results"></div>
       </div>
       <div class="section-head">
-        <i class="codicon codicon-chevron-down"></i>
-        <span id="folder-name">No folder opened</span>
+        <span id="folder-name"></span>
+        <button class="icon-btn small" id="open-search" title="Search in all files (Cmd+Shift+F)" aria-label="Search in all files"><i class="codicon codicon-search"></i></button>
         <button class="icon-btn small" id="new-file" title="New file"><i class="codicon codicon-new-file"></i></button>
         <button class="icon-btn small" id="new-folder" title="New folder"><i class="codicon codicon-new-folder"></i></button>
-        <button class="icon-btn small" id="collapse-all" title="Collapse folders"><i class="codicon codicon-collapse-all"></i></button>
-        <button class="icon-btn small" id="new-project-2" title="New project"><i class="codicon codicon-repo-create"></i></button>
-        <button class="icon-btn small" id="open-folder-2" title="Open another project"><i class="codicon codicon-folder-opened"></i></button>
+        <button class="icon-btn small" id="open-folder-2" title="Open another folder"><i class="codicon codicon-folder-opened"></i></button>
       </div>
       <div id="tree" role="group" aria-label="Files"></div>
-      <div id="no-folder" class="empty-pane">
-        <p>You have not opened a project yet.</p>
-        <button class="btn primary" id="new-project">New Project</button>
-        <button class="btn secondary" id="open-folder">Open Project</button>
-        <p class="muted">Start a new Typst, LaTeX, Quarto or Markdown project, or open the folder that holds one. The agent works inside this folder only.</p>
-      </div>
       <button class="section-head labels-head" id="outline-head" aria-expanded="true" aria-controls="outline">
         <i class="codicon codicon-chevron-down"></i>
         <span>Outline</span>
@@ -79,22 +66,8 @@
     </aside>
     <div class="sash" data-sash="sidebar"></div>
 
-    <section id="editor-group" aria-label="Editor">
-      <div class="tabs">
-        <div class="tab active" id="tab" hidden>
-          <i class="codicon codicon-file-text ft-typ" id="tab-icon"></i>
-          <span id="tab-name"></span>
-          <i class="codicon codicon-diff review-mark" id="tab-review" title="Has changes to review"></i>
-          <span class="tab-dirty" title="Unsaved changes (Cmd+S to save)"></span>
-        </div>
-        <div class="tab-actions">
-          <button class="icon-btn" id="open-find" title="Find in file (Cmd+F)" aria-label="Find in file" disabled><i class="codicon codicon-search"></i></button>
-          <button class="icon-btn" id="export" title="Export as PDF, Word and more" aria-haspopup="menu"><i class="codicon codicon-export"></i></button>
-          <button class="icon-btn" id="open-preview-side" title="Toggle preview (Cmd+\)"><i class="codicon codicon-open-preview"></i></button>
-        </div>
-      </div>
-      <div class="format-bar" id="format-bar" role="toolbar" aria-label="Formatting"></div>
-      <div class="breadcrumbs" id="breadcrumbs"></div>
+    <div id="edges-left" class="edges" aria-hidden="true"></div>
+    <section id="editor-group" aria-label="Your text">
       <div id="editor-wrap">
         <div id="find-box" role="search" aria-label="Find and replace in file" hidden>
           <div class="find-row">
@@ -116,96 +89,63 @@
           <div class="find-row" id="find-replace-row" hidden>
             <input id="find-replacement" aria-label="Replace with" placeholder="Replace with" spellcheck="false" autocomplete="off" />
             <button class="btn secondary sm" id="find-replace-one" title="Replace current match">Replace</button>
-            <button class="btn secondary sm" id="find-replace-all" title="Replace all matches">Replace All</button>
+            <button class="btn secondary sm" id="find-replace-all" title="Replace all matches">Replace all</button>
           </div>
         </div>
-        <div id="editor">
-          <div class="layer behind" id="hl" aria-hidden="true"></div>
-          <textarea class="layer front" id="text" spellcheck="true" autocapitalize="sentences" aria-label="Document text"></textarea>
-        </div>
-        <div id="review-view" class="layer review" hidden aria-label="Changes to review"></div>
+        <div id="editor"></div>
         <div id="welcome" class="welcome">
-          <div class="welcome-mark" id="welcome-mark" aria-hidden="true"></div>
-          <dl class="shortcuts" id="shortcuts"></dl>
+          <p class="muted" id="welcome-mark">Choose a file on the left, or press Cmd+P to find one.</p>
           <button type="button" class="link-btn" id="welcome-keys">All keyboard shortcuts</button>
           <div id="start" class="start" hidden>
             <header>
               <h1 id="start-title"></h1>
-              <p>Open a project to start writing.</p>
+              <p>Write, see it typeset as you type, and let your own agent mark up the page.</p>
             </header>
-            <div class="start-cols">
-              <div>
-                <section aria-labelledby="start-h-start">
-                  <h2 id="start-h-start">Start</h2>
-                  <ul>
-                    <li><button type="button" class="start-row" id="start-new"><i class="codicon codicon-repo-create"></i><b>New Project</b></button></li>
-                    <li><button type="button" class="start-row" id="start-open"><i class="codicon codicon-folder-opened"></i><b>Open Project</b></button></li>
-                  </ul>
-                </section>
-                <section aria-labelledby="start-h-recent">
-                  <h2 id="start-h-recent">Recent</h2>
-                  <ul id="recent"></ul>
-                  <p class="muted" id="recent-none">The projects you open appear here.</p>
-                </section>
-              </div>
-              <div>
-                <section aria-labelledby="start-h-agent">
-                  <h2 id="start-h-agent">Agent</h2>
-                  <div class="setup-row">
-                    <i class="codicon codicon-hubot"></i>
-                    <div>
-                      <select id="start-agent" class="ghost-select" title="The agent that writes with you"></select>
-                      <p class="muted" id="start-agent-note"></p>
-                    </div>
-                  </div>
-                </section>
-                <section aria-labelledby="start-h-computer">
-                  <h2 id="start-h-computer">This computer</h2>
-                  <ul class="setup-rows" id="start-rows"></ul>
-                  <details id="start-agents" hidden>
-                    <summary></summary>
-                    <p class="muted"></p>
-                  </details>
-                </section>
-                <section aria-labelledby="start-h-ac">
-                  <h2 id="start-h-ac">Autocomplete</h2>
-                  <div class="setup-row">
-                    <i class="codicon codicon-sparkle"></i>
-                    <div><span id="start-ac"></span> <button type="button" class="btn secondary sm" id="start-ac-settings">Settings</button></div>
-                  </div>
-                </section>
-              </div>
-            </div>
+            <section aria-labelledby="start-h-new">
+              <h2 id="start-h-new">Start a new document</h2>
+              <div class="sheets" id="start-kinds"></div>
+              <button type="button" class="link-btn" id="start-open"><i class="codicon codicon-folder-opened"></i> Open a folder you already have</button>
+            </section>
+            <section aria-labelledby="start-h-recent" id="start-recent">
+              <h2 id="start-h-recent">Continue writing</h2>
+              <ul id="recent"></ul>
+            </section>
+            <footer>
+              <label for="start-agent">Your agent</label>
+              <select id="start-agent" class="ghost-select" title="The agent that writes with you"></select>
+              <span class="muted" id="start-agent-note"></span>
+              <ul class="setup-rows" id="start-rows"></ul>
+            </footer>
           </div>
         </div>
-        <div id="review-bar" role="toolbar" aria-label="Review changes" hidden>
-          <button class="icon-btn" id="prev-change" title="Previous change"><i class="codicon codicon-chevron-up"></i></button>
-          <span id="review-count"></span>
-          <button class="icon-btn" id="next-change" title="Next change"><i class="codicon codicon-chevron-down"></i></button>
+        <div id="review-bar" role="toolbar" aria-label="Changes to accept or reject" hidden>
+          <div id="review-why" hidden>
+            <p id="why-text" role="status"></p>
+            <div id="alike"><span id="alike-count"></span><button class="btn ghost" id="accept-alike"></button><button class="btn ghost" id="reject-alike"></button></div>
+          </div>
+          <div id="review-row">
+          <button class="icon-btn" id="prev-change" title="Previous change (Cmd+Option+Up)"><i class="codicon codicon-arrow-up"></i></button>
+          <span id="review-count" role="status"></span>
+          <button class="icon-btn" id="next-change" title="Next change (Cmd+Option+Down)"><i class="codicon codicon-arrow-down"></i></button>
           <span class="divider"></span>
-          <button class="btn ghost" id="review-toggle"></button>
+          <button class="btn ghost" id="accept-one" title="Cmd+Return">Accept</button>
+          <button class="btn ghost" id="reject-one" title="Cmd+Option+Return">Reject</button>
+          <span class="divider one"></span>
+          <button class="btn ghost" id="accept-all">Accept all</button>
+          <button class="btn ghost" id="reject-all">Reject all</button>
           <button class="btn ghost" id="undo-op" hidden></button>
-          <button class="btn ghost" id="reject-all"><i class="codicon codicon-discard"></i> Reject all</button>
-          <button class="btn primary" id="accept-all"><i class="codicon codicon-check"></i> Accept all</button>
+          </div>
         </div>
+      </div>
+      <div class="foot">
+        <button class="bar-btn" id="sb-errors" hidden title="Show the problems" aria-haspopup="dialog" aria-expanded="false"></button>
+        <span id="sb-words"></span>
+        <button class="bar-btn" id="sb-section" hidden title="Go to a section (Cmd+Shift+O)"></button>
       </div>
     </section>
     <div class="sash" data-sash="preview"></div>
 
     <section id="preview-group" aria-label="Preview">
-      <div class="tabs">
-        <div class="tab active">
-          <i class="codicon codicon-open-preview"></i>
-          <span id="preview-name">Preview</span>
-          <button class="icon-btn small tab-close" id="close-preview" title="Close preview"><i class="codicon codicon-close"></i></button>
-        </div>
-        <div class="tab-actions" role="group" aria-label="Show the document as">
-          <button class="toggle-opt" data-as="pdf" title="The document as it prints">PDF</button>
-          <button class="toggle-opt" data-as="docx" title="The document as Word shows it">Word</button>
-          <button class="toggle-opt" data-as="html" title="The document as a web page">HTML</button>
-          <button class="icon-btn" id="export-preview"><i class="codicon codicon-export"></i></button>
-        </div>
-      </div>
       <div id="compile-banner" role="status" aria-live="polite" hidden>
         <button type="button" id="compile-jump"></button>
         <button type="button" id="compile-setup" hidden>Check Setup</button>
@@ -213,13 +153,40 @@
         <details id="compile-log" hidden><summary>Show log</summary><pre id="compile-log-text"></pre></details>
       </div>
       <div id="preview"></div><!-- the preview's own web view sits over it -->
-      <div id="preview-empty" class="empty-pane center"><p class="muted">The preview appears when you open a Typst, LaTeX, Quarto or Markdown file.</p></div>
+      <div id="preview-empty" class="empty-pane center"><p class="muted">The typeset page appears here when you open a Typst, LaTeX, Quarto or Markdown file.</p><button id="preview-setup" class="btn secondary" hidden>Check Setup</button></div>
+      <div id="comments" hidden>
+        <div class="sm-brief">
+          <label for="sm-brief">Tell the reader</label>
+          <textarea id="sm-brief" rows="1" placeholder="What is this document for? How should the reader help?"></textarea>
+          <div class="sm-chips" id="sm-chips"></div>
+        </div>
+        <div class="sm-bar">
+          <select id="sm-voice" class="ghost-select" title="Who comments"></select>
+          <button class="btn primary sm" id="sm-ask" title="Ask about the paragraph at the cursor (Cmd+Alt+M)"><i class="codicon codicon-comment"></i> Ask</button>
+          <button class="icon-btn small" id="sm-voices" title="Manage voices"><i class="codicon codicon-person-add"></i></button>
+        </div>
+        <div id="sm-list" aria-live="polite"></div>
+        <p id="sm-empty" class="muted">No comments yet. Put the cursor in a paragraph and click Ask, or press Cmd+Alt+M.</p>
+      </div>
+      <div class="foot">
+        <div class="switch" id="side-tabs" hidden>
+          <button id="preview-tab" aria-pressed="true">Preview</button>
+          <button id="comments-tab" aria-pressed="false">Comments</button>
+        </div>
+        <span class="sr" id="preview-name">Preview</span>
+        <div class="switch" id="preview-actions" role="group" aria-label="Show the document as">
+          <button data-as="pdf" title="The document as it prints">PDF</button>
+          <button data-as="docx" title="The document as Word shows it">Word</button>
+          <button data-as="html" title="The document as a web page">Web</button>
+        </div>
+        <button class="bar-btn" id="export" title="Export as PDF, Word and more" aria-haspopup="menu">Export</button>
+      </div>
     </section>
     <div class="sash" data-sash="chat"></div>
 
     <aside id="chat" aria-label="Chat">
       <div class="pane-title">
-        Chat
+        Agent
         <button class="icon-btn small" id="close-chat" title="Close chat (Cmd+J)"><i class="codicon codicon-close"></i></button>
       </div>
       <div id="messages" aria-live="polite">
@@ -243,20 +210,7 @@
       </form>
     </aside>
 
-    <footer id="statusbar">
-      <button class="item" id="sb-agent" title="Open chat"><i class="codicon codicon-hubot"></i> <span>No agent</span></button>
-      <button class="item" id="sb-review" hidden title="Go to the next change"><i class="codicon codicon-diff"></i> <span id="sb-review-text"></span></button>
-      <button class="item" id="sb-errors" hidden title="Show the problems" aria-haspopup="dialog" aria-expanded="false"></button>
-      <span class="spacer"></span>
-      <span class="item" id="sb-pos"></span>
-      <span class="item" id="sb-words"></span>
-      <span class="item" id="sb-lang">Typst</span>
-      <button class="item" id="sb-keys" title="Keyboard shortcuts" aria-label="Keyboard shortcuts"><i class="codicon codicon-keyboard"></i></button>
-      <button class="item" id="sb-autosave"></button>
-      <button class="item" id="sb-ed" aria-haspopup="true" title="Edits settings"><i class="codicon codicon-edit"></i> <span>Edits</span></button>
-      <button class="item" id="sb-ck" aria-haspopup="true" title="Suggestions settings"><i class="codicon codicon-lightbulb"></i> <span>Suggestions</span></button>
-      <button class="item" id="sb-ac" aria-haspopup="true" title="Autocomplete settings"><i class="codicon codicon-sparkle"></i> <span>Autocomplete</span></button>
-    </footer>
+    <div id="edges-right" class="edges" aria-hidden="true"></div>
   </div>
 
   <dialog id="keys-sheet" aria-labelledby="keys-title">
@@ -277,13 +231,6 @@
     </div>
   </dialog>
 
-  <dialog id="quick-input" aria-labelledby="quick-title">
-    <div class="quick-head"><label id="quick-title" for="quick-query">Open a file</label><button class="icon-btn small" id="quick-close" title="Close (Escape)" aria-label="Close quick input"><i class="codicon codicon-close"></i></button></div>
-    <input id="quick-query" role="combobox" aria-label="Search project files" aria-autocomplete="list" aria-expanded="true" aria-controls="quick-list" aria-describedby="quick-help quick-count" placeholder="Search files by name. Type > for commands, @ for sections, # for labels" spellcheck="false" autocomplete="off" />
-    <div id="quick-list" role="listbox" aria-label="Results"></div>
-    <p id="quick-empty" hidden></p>
-    <div id="quick-help">↑ ↓ to choose · Enter to run · Esc to close <span id="quick-count" role="status" aria-live="polite"></span></div>
-  </dialog>
   <div id="diagnostic-card" role="note" hidden></div>
   <div id="inline-box" hidden>
     <div class="inline-row">
@@ -293,7 +240,9 @@
     <div class="inline-foot"><span id="inline-status"></span><span class="muted">Enter to send &middot; Esc to close</span></div>
   </div>
 
-  <div id="rewrite-menu" role="toolbar" aria-label="Rewrite the selection" hidden>
+  <div id="rewrite-menu" role="toolbar" aria-label="Format or rewrite the selection" hidden>
+    <span id="format-bar"></span>
+    <span class="divider"></span>
     <button type="button" data-style="formal">Formal</button>
     <button type="button" data-style="scientific">Scientific</button>
     <button type="button" data-style="friendly">Friendly</button>
@@ -336,16 +285,26 @@
   </dialog>
   <dialog id="new-project-ask" class="ask" aria-labelledby="new-project-title">
     <form method="dialog">
-      <p class="ask-title" id="new-project-title">New project</p>
-      <p class="ask-body">Choose the kind of project. Then choose the folder to keep it in. It gets a starter file that shows how this kind of document looks.</p>
-      <div class="kinds">
-        <button value="typst" class="btn secondary">Typst <span class="muted">main.typ</span></button>
-        <button value="latex" class="btn secondary">LaTeX <span class="muted">main.tex</span></button>
-        <button value="quarto" class="btn secondary">Quarto <span class="muted">index.qmd</span></button>
-        <button value="markdown" class="btn secondary">Markdown <span class="muted">main.md</span></button>
-      </div>
+      <p class="ask-title" id="new-project-title">New document</p>
+      <p class="ask-body">Choose the kind. Then choose the folder to keep it in. It gets a starter file that shows how this kind of document looks.</p>
+      <div class="sheets" id="ask-kinds"></div>
       <div class="ask-actions">
         <button value="" class="btn secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="voices-ask" class="ask settings" aria-labelledby="voices-title">
+    <form method="dialog">
+      <p class="ask-title" id="voices-title">Voices</p>
+      <p class="muted intro">Who comments on a Smart document. Each voice reads in its own way.</p>
+      <ul id="voice-list" class="voice-list"></ul>
+      <label>Name <input id="voice-name" placeholder="Skeptical reviewer" /></label>
+      <label class="prompt">How it reads
+        <textarea id="voice-style" rows="3" placeholder="Doubts every number and asks where it comes from."></textarea>
+      </label>
+      <div class="ask-actions">
+        <button type="button" id="voice-add" class="btn secondary">Add voice</button>
+        <button value="done" class="btn primary">Done</button>
       </div>
     </form>
   </dialog>
@@ -494,6 +453,26 @@
       </div>
     </form>
   </dialog>
+  <div id="options" class="ctx-menu" role="menu" aria-label="Writing tools and settings" hidden>
+    <button class="item" role="menuitem" id="sb-ac"></button>
+    <button class="item" role="menuitem" id="sb-ck"></button>
+    <button class="item" role="menuitem" id="sb-ed"></button>
+    <hr />
+    <button class="item" role="menuitem" id="sb-autosave"></button>
+    <button class="item" role="menuitem" id="sb-numbers"></button>
+    <button class="item" role="menuitem" id="theme"><i class="codicon codicon-color-mode"></i> <span>Look</span></button>
+    <button class="item" role="menuitem" id="sb-focus"><i class="codicon codicon-screen-full"></i> <span>Focus mode</span></button>
+    <button class="item" role="menuitem" id="sb-history"><i class="codicon codicon-history"></i> <span>File history</span></button>
+    <button class="item" role="menuitem" id="sb-keys"><i class="codicon codicon-keyboard"></i> <span>Keyboard shortcuts</span></button>
+    <button class="item" role="menuitem" id="sb-setup"><i class="codicon codicon-tools"></i> <span>Check Setup</span></button>
+    <p class="muted"><span id="sb-lang"></span> <span id="sb-pos"></span></p>
+  </div>
+  <dialog id="palette" aria-label="Find anything">
+    <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" placeholder="A file, a heading or what you want to do" autocomplete="off" spellcheck="false" />
+    <div id="palette-list" role="listbox" aria-label="Results"></div>
+    <p id="palette-help" class="muted"></p>
+  </dialog>
+  <div id="slash" class="ctx-menu" role="listbox" aria-label="Insert" hidden></div>
   <div id="problems" role="dialog" aria-label="Problems" hidden></div>
   <div id="ctx-menu" class="ctx-menu" role="menu" hidden></div>
   <div id="toasts" aria-live="assertive"></div>

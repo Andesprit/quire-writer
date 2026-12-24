@@ -14,11 +14,11 @@ export type Shortcut = {
 }
 
 export const SHORTCUTS = [
-  { id: "open-file", action: "Open a file", group: "Go to", keys: "ModP", doc: { key: "p", shift: false } },
+  { id: "open-file", action: "Find a file, a heading or a command", group: "Go to", keys: "ModP", doc: { key: "p", shift: false } },
   { id: "commands", action: "Run a command", group: "Go to", keys: "Mod⇧P", doc: { key: "p", shift: true } },
-  { id: "search", action: "Search in project", group: "Go to", keys: "Mod⇧F", cmd: "search", doc: { key: "f", shift: true } },
+  { id: "search", action: "Search in all files", group: "Go to", keys: "Mod⇧F", cmd: "search", doc: { key: "f", shift: true } },
   { id: "sections", action: "Go to section", group: "Go to", keys: "Mod⇧O", cmd: "sections", doc: { key: "o", shift: true } },
-  { id: "label-prefix", action: "Go to label (type # in the open-a-file box)", group: "Go to", keys: "#" },
+  { id: "label-prefix", action: "Go to a label (type # in the box)", group: "Go to", keys: "#" },
   { id: "rename-label", action: "Rename the label under the caret", group: "Go to", keys: "F2", cmd: "rename-label", src: '"F2"' },
   { id: "outline-move", action: "Move the focused Outline section up or down", group: "Go to", keys: "⌥↑↓", win: "Alt+↑↓", src: 'e.altKey && (e.key === "ArrowUp"' },
   { id: "outline-promote", action: "Promote the focused Outline section with what is inside it", group: "Go to", keys: "⌥⇧←", win: "Alt+Shift+←", src: 'e.altKey && e.shiftKey && (e.key === "ArrowLeft"' },
@@ -41,16 +41,20 @@ export const SHORTCUTS = [
   { id: "rewrite", action: "Rewrite menu, or apply the fix on an underline", group: "Writing", keys: "Mod.", src: 'e.key === "."' },
   { id: "accept", action: "Accept the suggestion", group: "Writing", keys: "Tab", src: 'e.key === "Tab"' },
   { id: "dismiss", action: "Dismiss a suggestion or card", group: "Writing", keys: "Esc", src: 'e.key === "Escape"' },
-  { id: "chat", action: "Toggle chat", group: "Panels", keys: "ModJ", cmd: "chat", doc: { key: "j", shift: false } },
-  { id: "preview", action: "Toggle preview", group: "Panels", keys: "Mod\\", cmd: "preview", doc: { key: "\\", shift: "any" } },
-  { id: "sidebar", action: "Toggle explorer", group: "Panels", keys: "Mod⇧E", cmd: "sidebar", doc: { key: "e", shift: true } },
-  { id: "focus", action: "Toggle focus mode", group: "Panels", keys: "Mod⇧↩", cmd: "focus", doc: { key: "enter", shift: true } },
+  { id: "next-change", action: "Next or previous change", group: "The agent's changes", keys: "Mod⌥↓", src: "goToChunk(e.key ===" },
+  { id: "accept-change", action: "Accept the change at the caret", group: "The agent's changes", keys: "Mod↩", src: "decide(i, !e.altKey)" },
+  { id: "reject-change", action: "Reject the change at the caret", group: "The agent's changes", keys: "Mod⌥↩", src: "decide(i, !e.altKey)" },
+  { id: "comment-ask", action: "Ask a reader about this paragraph (Smart documents)", group: "Writing", keys: "Mod⌥M", src: 'e.code === "KeyM"' },
+  { id: "chat", action: "Show or hide the chat", group: "Panels", keys: "ModJ", cmd: "chat", doc: { key: "j", shift: false } },
+  { id: "preview", action: "Show or hide the preview", group: "Panels", keys: "Mod\\", cmd: "preview", doc: { key: "\\", shift: "any" } },
+  { id: "sidebar", action: "Show or hide the files", group: "Panels", keys: "Mod⇧E", cmd: "sidebar", doc: { key: "e", shift: true } },
+  { id: "focus", action: "Focus mode: the page alone", group: "Panels", keys: "Mod⇧↩", cmd: "focus", doc: { key: "enter", shift: true } },
   { id: "zoom-in", action: "Zoom in", group: "Panels", keys: "Mod+", cmd: "zoom-in", doc: { key: "=", shift: "any", also: ["+"] } },
   { id: "zoom-out", action: "Zoom out", group: "Panels", keys: "Mod−", cmd: "zoom-out", doc: { key: "-", shift: "any" } },
   { id: "zoom-reset", action: "Reset zoom", group: "Panels", keys: "Mod0", cmd: "zoom-reset", doc: { key: "0", shift: "any" } },
   { id: "shortcuts", action: "Keyboard shortcuts", group: "Help", keys: "Mod⇧/", cmd: "shortcuts", doc: { key: "/", shift: true, also: ["?"] } },
-  { id: "rename", action: "Rename the selected file", group: "Explorer", keys: "F2", src: '"F2"' },
-  { id: "trash", action: "Move the selected file to Trash", group: "Explorer", keys: "Mod⌫", src: '"Backspace"' },
+  { id: "rename", action: "Rename the selected file", group: "Files", keys: "F2", src: '"F2"' },
+  { id: "trash", action: "Move the selected file to Trash", group: "Files", keys: "Mod⌫", src: '"Backspace"' },
 ] as const satisfies readonly Shortcut[]
 
 export type DocShortcutId = Extract<(typeof SHORTCUTS)[number], { doc: Press }>["id"]
@@ -85,7 +89,7 @@ export function placeKey(e: KeyLike & { code?: string }, mac: boolean): "back" |
   return e.key === "ArrowLeft" ? "back" : e.key === "ArrowRight" ? "forward" : undefined
 }
 // "⌘⇧P" as ["⌘", "⇧", "P"] for kbd boxes; Tab, Esc, F2 and Ctrl+ stay whole.
-export const keyCaps = (s: Shortcut, mac: boolean) => keyText(s, mac).match(/Ctrl\+|Alt\+|Shift\+|Tab|Esc|F\d|[^]/gu) ?? []
+export const keyCaps = (s: Shortcut, mac: boolean) => keyText(s, mac).match(/Ctrl\+|Alt\+|Shift\+|Tab|Esc|F\d+|[^]/gu) ?? []
 
 export const shortcutFor = (id: string) => SHORTCUTS.find((s) => s.id === id)
 export const keysForCommand = (cmd: string, mac: boolean) => {
@@ -101,6 +105,3 @@ export function filterShortcuts(query: string, mac: boolean): readonly Shortcut[
     return words.every((w) => hay.includes(w))
   })
 }
-
-// The empty editor's hints, in order.
-export const HINTS = ["open-file", "commands", "search", "sections", "find", "focus", "ai", "preview"] as const
