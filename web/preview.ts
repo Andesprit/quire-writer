@@ -17,7 +17,8 @@ tauri.event
   })
   .then(() => tauri.event.emit("from-preview", "start")) // the page says again what to show
 
-// The Markdown viewer asks for the text once it has loaded.
+// The Markdown viewer asks for the text once it has loaded, and says where the writer clicked.
+// tinymist's page says when its first pages show (TINYMIST_PARTIAL in main.rs).
 addEventListener("message", (e) => {
-  if (e.source === frame.contentWindow && e.data === "ready") tauri.event.emit("from-preview", "ready")
+  if (e.source === frame.contentWindow && (e.data === "ready" || e.data === "drawn" || typeof e.data?.jump === "number")) tauri.event.emit("from-preview", e.data)
 })

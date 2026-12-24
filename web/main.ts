@@ -1,30 +1,35 @@
 import "@vscode/codicons/dist/codicon.css"
-import "@fontsource/ia-writer-quattro/400.css"
-import "@fontsource/ia-writer-quattro/400-italic.css"
-import "@fontsource/ia-writer-quattro/700.css"
-import "@fontsource/ia-writer-quattro/700-italic.css"
-import { Chunk } from "@codemirror/merge"
-import { highlightHTML, highlightLine, langOf, startState, sameState, type Lang, type State } from "./highlight"
+import "@fontsource-variable/literata"
+import "@fontsource-variable/literata/wght-italic.css"
+import { Annotation, Text, Transaction, type ChangeSet } from "@codemirror/state"
+import { langOf, type Lang } from "./highlight"
+import { changesTo, merge, minimalChange, toText, type Change } from "./merge"
+import { accept, baseOf, fromAgent, placesOf, reject, setBase, settle as settleMarks, type Mark as RedMark } from "./marks"
+import { kindOf, noteFor, ruleFor, signsOf, type Note } from "./why"
+import { chunkAt, connectView, coordsAt, edit as editText, load, reveal, setLang, setPlaceholder, showNumbers, showGhost, showIssues, showSmart, showFound, showWrong, posAt, redoTyping, ta, tokenAt, undoTyping, view } from "./editor"
+import { connectEdges, drawEdges } from "./edges"
+import { closeSlash, openPalette, showSlash, slashKey, slashOpen, type Found } from "./box"
+import { search, type Item } from "./search"
 import { suggestKeys, keySpan } from "./suggestkeys"
 import { fixFor, planEdit, type Fix as ErrorFix } from "./errorfix"
 import { diagnosticRange, errorCount, missingTool, isCurrentDiagnostic, shiftDiagnostics, type Diagnostic, type DiagnosticBatch } from "./diagnostics"
 import { findMatches, replacementEdit, type Match } from "./find"
-import { fuzzyMatch, rankFiles } from "./palette"
 import { headingTitle, outline, type Heading } from "./outline"
 import { moveSection, sectionWords, shiftSection } from "./sections"
 import { countWords as countWordsIn } from "./words"
 import { refChoices, refTrigger, type RefChoice, type RefTrigger } from "./refcomplete"
-import { diff, minimalChange, rebase, type Diff } from "./merge"
+import { EditorView } from "@codemirror/view"
 import { $, ask, esc, fileIcon, icon, toast } from "./ui"
-import { FORMAT_KEYS, buildFormatBar, connectEditor, insertAt, select, setHeading, syntaxOf } from "./format"
+import { FORMAT_KEYS, buildFormatBar, formats, connectEditor, insertAt, select, setHeading, syntaxOf } from "./format"
 import { figureSnippet } from "./figure"
 import { changeCount, diffLines, whenText, type Line } from "./history"
 import { MAX_GOAL, goalProgress, parseGoal, readGoal, type Goal } from "./goal"
 import { goBack, goForward, leave, newTrail, rename as renameTrail, type Place } from "./places"
-import { HINTS, SHORTCUTS, docShortcut, filterShortcuts, keyCaps, keysForCommand, keyText, placeKey, shortcutFor, type DocShortcutId, type Shortcut } from "./shortcuts"
+import { SHORTCUTS, docShortcut, filterShortcuts, keyCaps, keysForCommand, keyText, placeKey, shortcutFor, type DocShortcutId, type Shortcut } from "./shortcuts"
 import { labelAt, labelProblem, nameProblem } from "./names"
 import { elsewhere, gatherProblems, problemLines, projectProblems, stepProblem, type Problem } from "./preflight"
 import { changes, paragraphs, readFixes, type Fix } from "./suggest"
+import { askHere, connectSmart, flushSmart, onCaret as smartCaret, onComment, onCommentError, openSmart, refresh as refreshSmart } from "./smart-pane"
 import { add, connectChat, onFolderOpened, onPermission, onTurnEnd, onTurnStart, onUpdate, renderChips, running, setAgentReady } from "./chat"
 
 // The product name: change it here only.
@@ -37,44 +42,59 @@ const store = {
   del: (k: string) => { try { localStorage.removeItem(k) } catch {} },
 }
 
+const mac = /Mac/i.test(navigator.platform)
+/** The keys of a shortcut or command, as this computer writes them. */
+const kc = (id: string) => { const s = shortcutFor(id); return s ? keyText(s, mac) : keysForCommand(id, mac) ?? "" }
+
 // ---------- messages to the app (Tauri's own; replies come as "message" events) ----------
 
 const tauri = (window as any).__TAURI__
 // Every message names the folder this page shows; the app refuses file changes for any other.
 const send = (msg: object) => {
-  tauri.core.invoke("message", { msg: { ...msg, root } }).catch((e: unknown) => toast(String(e)))
+  // Half an emoji (an edit can cut one) is not text the app can take: it goes as a replacement sign.
+  const whole = Object.fromEntries(Object.entries(msg).map(([k, v]) => [k, typeof v === "string" ? ((v as any).toWellFormed?.() ?? v) : v]))
+  tauri.core.invoke("message", { msg: { ...whole, root } }).catch((e: unknown) => onMessage({ type: "error", op: (msg as any).type, req: (msg as any).req, message: String(e) }))
 }
 
 // ---------- theme ----------
 
-// VS Code's two themes (style.css) and Quire's own (themes.css). With no choice stored, follow the system.
+// Quire's own page, light and dark, follows the system. The rest are a choice.
 const THEMES = [
-  ["dark", "VS Code Dark Modern"],
-  ["light", "VS Code Light Modern"],
+  ["paper", "Quire, light"],
+  ["night", "Quire, dark"],
   "-",
-  ["quire-series", "Quire Series"],
-  ["quire-galley", "Quire Galley"],
-  ["quire-coupon", "Quire Coupon"],
-  ["quire-slate", "Quire Slate"],
+  ["quire-series", "Series"],
+  ["quire-coupon", "Coupon"],
+  ["quire-slate", "Slate"],
+  ["light", "VS Code Light"],
+  ["dark", "VS Code Dark"],
 ] as const
 const systemLight = matchMedia("(prefers-color-scheme: light)")
+/** The sheet's colour in a dark look, for the web preview to share; "" in a light one. */
+const night = () => {
+  const s = getComputedStyle(document.documentElement)
+  return s.colorScheme === "dark" ? s.getPropertyValue("--sheet").trim() : ""
+}
 const applyTheme = () => {
-  document.documentElement.dataset.theme = store.get("theme") ?? (systemLight.matches ? "light" : "dark")
+  const chosen = store.get("theme")
+  // Galley is what Quire itself looks like now.
+  document.documentElement.dataset.theme = chosen === "quire-galley" ? "paper" : (chosen ?? (systemLight.matches ? "paper" : "night"))
+  tauri.event.emit("to-preview", { night: night() })
 }
 applyTheme()
 systemLight.addEventListener("change", applyTheme)
+function pickTheme(id: string | null) {
+  if (id) store.set("theme", id)
+  else store.del("theme")
+  applyTheme()
+}
 $("theme").onclick = () => {
   const chosen = store.get("theme")
-  const pick = (id: string | null) => {
-    if (id) store.set("theme", id)
-    else store.del("theme")
-    applyTheme()
-  }
-  const r = $("theme").getBoundingClientRect()
-  showMenu(r.right + 4, r.top, [
-    { label: "Follow system", keys: chosen ? "" : "Current", run: () => pick(null) },
-    "-",
-    ...THEMES.map((t) => (t === "-" ? t : { label: t[1], keys: chosen === t[0] ? "Current" : "", run: () => pick(t[0]) })),
+  const r = $("more").getBoundingClientRect()
+  $("options").hidden = true
+  showMenu(r.right - 240, r.bottom + 4, [
+    { label: "Follow the system", keys: chosen ? "" : "Now", run: () => pickTheme(null) },
+    ...THEMES.map((t) => (t === "-" ? t : { label: t[1], keys: chosen === t[0] ? "Now" : "", run: () => pickTheme(t[0]) })),
   ])
 }
 
@@ -82,7 +102,7 @@ $("theme").onclick = () => {
 
 const panels = { sidebar: "no-sidebar", preview: "no-preview", chat: "no-chat" } as const
 type Panel = keyof typeof panels
-const defaults: Record<Panel, boolean> = { sidebar: true, preview: true, chat: false }
+const defaults: Record<Panel, boolean> = { sidebar: false, preview: true, chat: false }
 
 // Focus mode closes the panels without touching the saved layout, so a reload or quit in it
 // comes back normal. Opening a panel by hand ends it.
@@ -93,12 +113,6 @@ function setPanel(p: Panel, open: boolean) {
   app.classList.toggle(panels[p], !open)
   if (!focusSaved) store.set(`panel.${p}`, open ? "1" : "0")
   $(`toggle-${p}`).setAttribute("aria-pressed", String(open))
-  if (p === "sidebar") {
-    const searching = sidebar.classList.contains("searching")
-    $("act-explorer").classList.toggle("active", open && !searching)
-    $("act-search").classList.toggle("active", open && searching)
-  }
-  if (p === "chat") $("act-chat").classList.toggle("active", open)
   scheduleRender() // the text column may have changed width
 }
 const isOpen = (p: Panel) => !app.classList.contains(panels[p])
@@ -117,7 +131,7 @@ function toggleFocus() {
     focusSaved = { sidebar: isOpen("sidebar"), preview: isOpen("preview"), chat: isOpen("chat") }
     for (const p of all) setPanel(p, false)
     app.classList.add("focus")
-    if (current && mode === "edit") ta.focus({ preventScroll: true })
+    if (current) ta.focus({ preventScroll: true })
   }
   paintWords()
 }
@@ -126,24 +140,24 @@ function openChat() {
   setPanel("chat", true)
   $("chat-input").focus()
 }
+$("toggle-sidebar").onclick = () => togglePanel("sidebar")
+$("toggle-preview").onclick = () => togglePanel("preview")
+$("close-chat").onclick = () => togglePanel("chat")
 const sidebar = $("sidebar")
-// The sidebar shows the explorer or the search results; its button leaves the search first.
+// The panel shows the files or the search in all of them.
 function showExplorer() {
   sidebar.classList.remove("searching")
-  $("pane-name").textContent = "Explorer"
-  $("act-search").classList.remove("active")
-  $("act-explorer").classList.toggle("active", isOpen("sidebar"))
 }
-$("toggle-sidebar").onclick = $("act-explorer").onclick = () => {
-  if (sidebar.classList.contains("searching") && isOpen("sidebar")) showExplorer()
-  else togglePanel("sidebar")
+$("open-search").onclick = () => openSearch()
+$("search-close").onclick = () => {
+  showExplorer()
+  $("open-search").focus()
 }
-$("act-search").onclick = () => (sidebar.classList.contains("searching") && isOpen("sidebar") ? setPanel("sidebar", false) : openSearch())
-$("toggle-preview").onclick = $("open-preview-side").onclick = () => togglePanel("preview")
-$("close-preview").onclick = () => setPanel("preview", false)
-$("toggle-chat").onclick = $("act-chat").onclick = $("close-chat").onclick = () => togglePanel("chat")
 // When the agent is not running in an open folder, a click starts it.
-$("sb-agent").onclick = () => (root && agentState === "none" ? send({ type: "set_agent", id: agentId }) : openChat())
+$("toggle-chat").onclick = () => {
+  if (root && agentState === "none" && !chApi()) send({ type: "set_agent", id: agentId })
+  togglePanel("chat")
+}
 
 // Cmd+= and Cmd+- make the whole window larger or smaller, previews too, as in VS Code.
 // Cmd+0 goes back to normal size.
@@ -157,13 +171,17 @@ if (zoom !== 1) setZoom(zoom)
 
 const DOC_KEYS: Record<DocShortcutId, (e: KeyboardEvent) => void> = {
   focus: () => toggleFocus(),
-  "open-file": () => openPalette(),
-  commands: () => openPalette(">"),
-  sections: () => openPalette("@"),
+  "open-file": () => openFinder(),
+  commands: () => openFinder(">"),
+  sections: () => openFinder("@"),
   save: () => flushSave(true),
   sidebar: () => {
-    if (sidebar.classList.contains("searching") && isOpen("sidebar")) showExplorer()
-    else togglePanel("sidebar")
+    // To the files, and from them back to the text.
+    const here = sidebar.contains(document.activeElement) && !sidebar.classList.contains("searching")
+    setPanel("sidebar", !here)
+    if (here) return ta.focus({ preventScroll: true })
+    showExplorer()
+    ;(sidebar.querySelector<HTMLElement>("#tree .row.active") ?? sidebar.querySelector<HTMLElement>("#tree .row") ?? $("open-search")).focus()
   },
   search: () => openSearch(),
   preview: () => togglePanel("preview"),
@@ -181,9 +199,9 @@ const DOC_KEYS: Record<DocShortcutId, (e: KeyboardEvent) => void> = {
 document.addEventListener(
   "keydown",
   (e) => {
-    if (e.isComposing || palette.open) return
+    if (e.isComposing || $<HTMLDialogElement>("palette").open) return
     const nav = placeKey(e, mac)
-    if (nav && (e.target === ta || !(e.target as HTMLElement).closest?.("input, textarea"))) {
+    if (nav && (ta.contains(e.target as Node) || !(e.target as HTMLElement).closest?.("input, textarea"))) {
       e.preventDefault()
       e.stopPropagation()
       return void goPlace(nav)
@@ -252,43 +270,21 @@ for (const sash of document.querySelectorAll<HTMLElement>(".sash")) {
   }
 }
 
-// ---------- editor: a plain text field (so Grammarly works) with colors drawn behind it ----------
+// ---------- editor ----------
 
-const ta = $<HTMLTextAreaElement>("text")
-const hl = $("hl")
-const rv = $("review-view")
 let current: string | null = null // open file path
 let lang: Lang = "text" // the language of the open file
 const syntax = () => syntaxOf(lang) // its markup; none for plain text
-let baseline: string | null = null // the text before unreviewed changes
-let chunks: readonly Chunk[] = []
-let diffed: Diff | null = null // what `chunks` was worked out from
-let mode: "edit" | "review" = "edit"
-let focusChunk = 0
-let lineStarts: number[] = [0]
+const levelOf = (line: string) => syntax()?.headingOf(line)?.[0] ?? 0
 let docVersion = 0
 let programmatic = false // an edit made by the app, not by typing
-let fromDisk = false // an edit that came from the agent or another program
 let lastTyped = 0
-let saveTimer = 0
-let saved = "" // the text as it is on disk
-// Saves sent, by request: each waits for the app to answer that the disk has its text, or why not.
-const saving = new Map<number, { path: string; text: string; done: (error: string) => void }>()
-let saveError: HTMLElement | null = null // the notice about the open file's failed save
+const doc = () => view.state.doc
+const chunks = () => placesOf(view.state) // one for each paragraph with changes
+const lineOf = (pos: number) => doc().lineAt(pos).number - 1
+const lineStart = (n: number) => doc().line(n + 1).from
+const lineText = (n: number) => doc().line(n + 1).text
 let leaving = 0 // the request replacing the open text: typing waits for its answer
-let holdSave = false // a disk conflict is waiting for the writer's choice
-let autosave = store.get("autosave") !== "off"
-
-function lineOf(pos: number) {
-  let lo = 0
-  let hi = lineStarts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (lineStarts[mid] <= pos) lo = mid
-    else hi = mid - 1
-  }
-  return lo
-}
 
 let renderQueued = false
 function scheduleRender() {
@@ -300,154 +296,77 @@ function scheduleRender() {
   })
 }
 
-let shown: string[] = [] // the lines the colored layer shows now
-let states: State[] = [] // highlighting state at the start of each shown line
-
-// Start the colored layer from scratch (a different file).
-function resetLayer() {
-  shown = []
-  states = []
-  hl.textContent = ""
-}
-
-// Redraw only the lines that changed. Lines after them are recolored only while an open
-// math or raw block carries over; a 2,000-line thesis stays fast to type in.
-function paintLines(next: string[]) {
-  hl.querySelector(".ghost-line")?.remove()
-  let p = 0
-  while (p < shown.length && p < next.length && shown[p] === next[p]) p++
-  let q = 0
-  while (q < shown.length - p && q < next.length - p && shown[shown.length - 1 - q] === next[next.length - 1 - q]) q++
-  const delta = next.length - shown.length
-  const st = p < states.length ? { ...states[p] } : startState()
-  const fresh: State[] = []
-  const html: string[] = []
-  let i = p
-  for (; i < next.length; i++) {
-    if (i >= next.length - q && sameState(states[i - delta], st)) break
-    fresh.push({ ...st })
-    html.push(`<div class="ln">${highlightLine(next[i], st, lang) || "<br>"}</div>`)
-  }
-  const keepFrom = i - delta // first old line that stays as it is
-  for (let k = keepFrom - 1; k >= p; k--) hl.children[k].remove()
-  const tpl = document.createElement("template")
-  tpl.innerHTML = html.join("")
-  hl.insertBefore(tpl.content, hl.children[p] ?? null)
-  states = states.slice(0, p).concat(fresh, states.slice(keepFrom))
-  shown = next
-}
-
+// What follows from the text, once per frame. The text itself is already drawn.
 function render() {
-  const text = ta.value
-  const next = text.split("\n")
-  lineStarts = new Array(next.length)
-  for (let k = 0, at = 0; k < next.length; k++) {
-    lineStarts[k] = at
-    at += next[k].length + 1
-  }
-  chunks = baseline == null ? [] : (diffed = diff(baseline, text, diffed)).chunks
-  if (baseline != null && chunks.length === 0) {
-    // Every change was accepted or rejected.
-    baseline = null
-    setMode("edit")
-    scheduleSave()
-  }
-  paintLines(next)
-  for (const el of hl.querySelectorAll(".ln.added, .ln.modified, .ln.deleted-above")) el.classList.remove("added", "modified", "deleted-above")
-  for (const c of chunks) {
-    if (c.fromB === c.toB) hl.children[lineOf(c.fromB)]?.classList.add("deleted-above")
-    else for (let l = lineOf(c.fromB); l <= lineOf(Math.max(c.fromB, c.endB)); l++) hl.children[l]?.classList.add(c.fromA === c.toA ? "added" : "modified")
-  }
-  markActive()
-  hl.scrollTop = ta.scrollTop
-  placeGhost()
-  paintIssues()
-  paintDiagnostics()
-  queueFindPaint()
+  refreshSmart()
+  scheduleIssues()
   scheduleCheck()
-  if (previewKind === "markdown") sendMarkdown()
   sendTyped()
-  if (mode === "review") renderReview()
   updateReviewUI()
   updateInfo()
 }
 
-function markActive() {
-  const active = lineOf(ta.selectionStart)
-  hl.querySelector(".ln.active")?.classList.remove("active")
-  hl.children[active]?.classList.add("active")
-}
-
-// Replace a range the way typing would, so the text field's own undo still works.
-function edit(from: number, to: number, text: string, disk = false) {
-  if (ta.readOnly && !disk) return // the open text is being replaced: see holdTyping
-  const keep = { start: ta.selectionStart, end: ta.selectionEnd, scroll: ta.scrollTop, focus: document.activeElement }
+// Replace a range the way typing would, so undo works.
+function edit(from: number, to: number, text: string) {
   programmatic = true
-  fromDisk = disk
-  ta.focus({ preventScroll: true })
-  ta.setSelectionRange(from, to)
-  const ok = text ? document.execCommand("insertText", false, text) : from === to || document.execCommand("delete")
-  if (!ok) {
-    ta.setRangeText(text, from, to, "end")
-    ta.dispatchEvent(new InputEvent("input", { inputType: "insertReplacementText" }))
-  }
+  editText(from, to, text)
   programmatic = false
-  fromDisk = false
-  if (disk) {
-    // Agent edits must not move the writer's caret, scroll or focus.
-    const delta = text.length - (to - from)
-    const map = (p: number) => (p <= from ? p : p >= to ? p + delta : from + text.length)
-    ta.setSelectionRange(map(keep.start), map(keep.end))
-    ta.scrollTop = keep.scroll
-    if (keep.focus instanceof HTMLElement && keep.focus !== ta) keep.focus.focus({ preventScroll: true })
-  }
 }
 
-ta.addEventListener("input", (e) => {
-  docVersion++
-  shiftDiagnosticsForTyping()
-  ghost = null
-  closeCard()
-  menu.hidden = true
-  scheduleRender()
-  scheduleOutline()
-  if (!fromDisk) scheduleSave()
-  scheduleFind()
-  if (!programmatic) {
-    lastTyped = Date.now()
-    if ((e as InputEvent).inputType?.startsWith("insert")) scheduleComplete()
-  }
-})
-ta.addEventListener("scroll", () => {
-  hl.scrollTop = ta.scrollTop
-  queueFindPaint()
-  showDiagnosticAtCaret()
-  closeCard()
-  menu.hidden = true
-  if (rw) floatAt(rwCard, rw.from, rw.to)
-})
-// macOS "smart quotes and dashes" rewrite the word before the caret after every insert, so
-// `"en")` became `“en")` and `-->` became `—>`: in typing, the format bar's markup and agent
-// changes alike. Markup needs the characters as written; Typst and LaTeX make curly ones.
-ta.addEventListener("beforeinput", (e) => {
-  if (e.inputType === "insertReplacementText" && /^[‘’“”–—]+$/.test(e.data ?? "")) e.preventDefault()
-})
 const onCaret = () => {
+  offerSlash()
   if (ghost && (ta.selectionStart !== ghost.pos || ta.selectionEnd !== ghost.pos)) clearGhost()
   const pos = ta.selectionStart
   if (cardMark && !(ta.selectionEnd === pos && cardMark.from <= pos && pos <= cardMark.to)) closeCard()
   if (refOpen && ta.selectionStart !== refOpen.caret) closeRefs()
   scheduleMenu()
-  markActive()
   markOutlineHere()
   scheduleInfo()
+  settle()
   followCaret()
+  smartCaret()
   showDiagnosticAtCaret()
+  updateReviewUI()
 }
-document.addEventListener("selectionchange", () => {
-  if (document.activeElement === ta) onCaret()
+connectView({
+  edit(u) {
+    const disk = u.transactions.some((t) => t.annotation(onDisk))
+    if (u.docChanged) {
+      docVersion++
+      shiftDiagnosticsForTyping()
+      scheduleOutline()
+      scheduleFind()
+      ghost = null
+      closeCard()
+      menu.hidden = true
+      sendMarkdown(u.changes)
+      if (!programmatic && !disk) offerSlash(true)
+      if (programmatic || disk) closeRefs()
+      if (!programmatic && !disk) {
+        lastTyped = Date.now()
+        if (u.transactions.some((t) => t.isUserEvent("input") || t.isUserEvent("delete"))) updateRefs()
+        if (u.transactions.some((t) => t.isUserEvent("input"))) scheduleComplete()
+      }
+    }
+    scheduleRender()
+    if (!disk) scheduleSave()
+  },
+  caret: onCaret,
+  scroll() {
+    paintFind()
+    showDiagnosticAtCaret()
+    settle()
+    closeCard()
+    menu.hidden = true
+    // Typing on the last line scrolls: the lists follow the text.
+    if (refOpen) floatAt(refList, refOpen.caret, refOpen.caret)
+    if (slashOpen() && slashAt >= 0) floatAt($("slash"), slashAt, slashAt)
+    if (rw) floatAt(rwCard, rw.from, rw.to)
+    scheduleInfo()
+  },
+  key: onKey,
+  decide,
 })
-ta.addEventListener("select", onCaret)
 // ---------- reference completion: labels and citation keys under the caret ----------
 
 const refList = $("ref-list")
@@ -459,7 +378,9 @@ const closeRefs = () => {
 }
 function updateRefs() {
   const caret = ta.selectionStart
-  const t = mode === "edit" && caret === ta.selectionEnd ? refTrigger(ta.value.slice(0, caret), lang) : null
+  const line = doc().lineAt(caret)
+  // Only a line that can hold a reference is worth reading the text above it.
+  const t = caret === ta.selectionEnd && /[@\\#]/.test(line.text) ? refTrigger(ta.value.slice(0, caret), lang) : null
   const items = t ? refChoices(t, labels.map((l) => l.name), cites) : []
   if (!t || !items.length) return closeRefs()
   refOpen = { t, items, sel: 0, caret }
@@ -481,29 +402,30 @@ function acceptRef(i: number) {
   const close = r.t.close && !"},>".includes(ta.value[caret] ?? " ") ? r.t.close : ""
   edit(r.t.replaceFrom, caret, r.items[i].key + close)
 }
-// While the list is open it owns these keys; closed, it never sees them.
-ta.addEventListener("keydown", (e) => {
-  if (!refOpen || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+/** True when the list used the key. */
+function refKey(e: KeyboardEvent): boolean {
+  if (!refOpen || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false
   const k = e.key
   if (k === "Tab" || k === "Enter") acceptRef(refOpen.sel)
   else if (k === "Escape") closeRefs()
   else if (k === "ArrowDown" || k === "ArrowUp") {
     refOpen.sel = (refOpen.sel + (k === "ArrowDown" ? 1 : refOpen.items.length - 1)) % refOpen.items.length
     paintRefs()
-  } else return
-  e.preventDefault()
-  e.stopImmediatePropagation()
-})
-ta.addEventListener("input", () => (programmatic ? closeRefs() : updateRefs()))
+  } else return false
+  return true
+}
 ta.addEventListener("blur", closeRefs)
-ta.addEventListener("scroll", closeRefs)
 refList.onmousedown = (e) => e.preventDefault() // keep the caret in the text
 refList.onclick = (e) => {
   const row = (e.target as HTMLElement).closest<HTMLElement>(".ref-row")
   if (row && refOpen) acceptRef(Number(row.dataset.i))
 }
 
-ta.addEventListener("keydown", (e) => {
+function onKey(e: KeyboardEvent) {
+  if (slashKey(e) || refKey(e)) return e.preventDefault()
+  if (e.key === "Escape") $("diagnostic-card").hidden = true
+  if (e.key === "F2" && !e.isComposing && renameLabelAtCaret()) return e.preventDefault()
+  if (e.key === "Enter" && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing && fixHere()) return e.preventDefault()
   const mod = e.metaKey || e.ctrlKey
   const key = e.key.toLowerCase()
   const heading = /^Digit[0-4]$/.test(e.code) ? Number(e.code.slice(5)) : -1
@@ -514,6 +436,19 @@ ta.addEventListener("keydown", (e) => {
   } else if (mod && e.altKey && heading >= 0 && sx) {
     e.preventDefault()
     setHeading(sx, heading)
+  } else if (mod && e.altKey && e.code === "KeyM") {
+    // A Smart document: the voice comments on the paragraph at the cursor.
+    e.preventDefault()
+    askHere()
+  } else if (mod && e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && chunks().length) {
+    e.preventDefault()
+    goToChunk(e.key === "ArrowDown" ? 1 : -1)
+  } else if (mod && !e.shiftKey && e.key === "Enter" && chunks().length) {
+    // Accept (with Option, reject) the change at the caret; from elsewhere, go to the next one.
+    e.preventDefault()
+    const i = chunkAt(ta.selectionStart)
+    if (i < 0) goToChunk(1)
+    else decide(i, !e.altKey)
   } else if (mod && key === "k") {
     e.preventDefault()
     openInline()
@@ -537,37 +472,325 @@ ta.addEventListener("keydown", (e) => {
     e.preventDefault()
     closeCard()
   }
-})
-new ResizeObserver(scheduleRender).observe($("editor"))
+}
 
+// ---------- one place for every tool: the search box (Cmd+P) and "/" on an empty line ----------
+
+const inserts = (): Item[] => {
+  const sx = syntax()
+  if (!sx) return []
+  const heads = [1, 2, 3].map((n): Item => ({ group: "Insert", label: `Heading ${n}`, keys: mac ? `\u2325\u2318${n}` : `Ctrl+Alt+${n}`, icon: "symbol-text", words: "title section", run: () => setHeading(sx, n) }))
+  return [...heads, ...formats(sx).map((f): Item => ({ group: "Insert", label: f.label, keys: f.keys, icon: f.icon, words: f.words, run: f.run }))]
+}
+
+function recentFiles(): string[] {
+  try {
+    const list: unknown = JSON.parse(store.get(`file-recent.${root}`) ?? "[]")
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : []
+  } catch { return [] }
+}
+function rememberFile(path: string) {
+  if (root) store.set(`file-recent.${root}`, JSON.stringify([path, ...recentFiles().filter((p) => p !== path)].slice(0, 30)))
+}
+/** The files to go to, the last ones used first. */
+function fileItems(): Item[] {
+  const recent = recentFiles()
+  const at = (f: string) => (recent.includes(f) ? recent.indexOf(f) : Infinity)
+  return files
+    .filter((f) => f !== current)
+    .sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)))
+    .map((f) => ({ group: "Files", label: f, icon: "file", hint: recent.includes(f) ? "Recent" : "", run: () => leaveThen({ type: "open_file", path: f }) }))
+}
+const sections = () => (current && syntax() ? outline(ta.value, lang, syntax()!.headingOf) : [])
+const sectionItems = (heads: Heading[], here = -1): Item[] =>
+  heads.map((h, i) => ({ group: "In this document", label: headingTitle(lang, h.title), icon: "list-tree", indent: h.level - 1, hint: i === here ? "You are here" : "", run: () => goTo(current!, h.line, 0) }))
+const labelItems = (run?: (l: (typeof labels)[number]) => void): Item[] => [
+  ...(run ? [] : nowhere.map((n): Item => ({ group: "Points nowhere", label: n.key, hint: n.path, icon: "warning", run: () => goTo(n.path, n.line, n.col) }))),
+  ...labels.map((l): Item => ({ group: "Labels", label: l.name, hint: `${baseName(l.path)}, ${l.refs ? `${l.refs} use${l.refs > 1 ? "s" : ""}` : "unused"}`, icon: "tag", run: () => (run ? run(l) : goTo(l.path, l.line, l.col)) })),
+]
+
+/** What this window can do now: first what fits the document, then the rest. */
+function actions(): { now: Item[]; rest: Item[] } {
+  const go = (group: string) => (label: string, icon: string, run: () => void, keys = "", words = ""): Item => ({ group, label, icon, run, keys, words })
+  const now = go("Now")
+  const rest = go("Do")
+  const has = !!current && !!syntax()
+  const problems = problemList().length
+  const moving = selected && [...files, ...dirs].includes(selected) ? selected : current
+  return {
+    now: [
+      ...(chunks().length
+        ? [now("Next change", "arrow-down", () => goToChunk(1), kc("next-change"), "review"), now("Accept all changes", "check", () => $("accept-all").click(), "", "review keep"), now("Reject all changes", "close", () => $("reject-all").click(), "", "review undo")]
+        : []),
+      ...(lastOp ? [now(`Undo this ${lastOp.kind} in all files`, "discard", undoOperation)] : []),
+      ...(problems ? [now("Go to the next problem", "error", () => stepProblems(1), kc("next-problem"), "error"), now(`Show ${problems === 1 ? "the problem" : `all ${problems} problems`}`, "warning", openProblems, "", "error list")] : []),
+      ...(current ? [now("Ask the agent to edit here", "sparkle", () => openInline(), kc("ai"), "ai write rewrite")] : []),
+      ...(lang === "markdown" ? [now("Comment on this paragraph", "comment", askHere, kc("comment-ask"), "smart voice review feedback ask")] : []),
+      now(isOpen("chat") ? "Hide the agent" : "Chat with the agent", "comment", () => (isOpen("chat") ? setPanel("chat", false) : openChat()), kc("chat"), "ai toggle"),
+      now(isOpen("preview") ? "Hide the preview" : "Show the preview", "open-preview", () => togglePanel("preview"), kc("preview"), "toggle"),
+      ...(current ? [now("Find in this document", "search", () => openFind(), kc("find"), "search replace")] : []),
+      ...(root ? [now("Search in all files", "search", openSearch, kc("search"), "find replace project")] : []),
+    ],
+    rest: [
+      rest(focusSaved ? "Leave focus mode" : "Focus mode: the page alone", "screen-full", toggleFocus, kc("focus"), "toggle distraction zen full"),
+      rest(isOpen("sidebar") ? "Hide the files" : "Show the files", "list-flat", () => togglePanel("sidebar"), kc("sidebar"), "explorer sidebar outline labels toggle"),
+      ...(has ? EXPORTS.filter(([to]) => to !== "-" && to !== OWN_FORMAT[lang]).map(([to, label]) => rest(`Export as ${label}`, "export", () => exportAs(to), "", "save download")) : []),
+      ...(previewing ? ([["pdf", "PDF"], ["docx", "Word"], ["html", "a web page"]] as const).map(([as, label]) => rest(`Preview as ${label}`, "open-preview", () => { setPanel("preview", true); document.querySelector<HTMLElement>(`[data-as="${as}"]`)!.click() })) : []),
+      ...(current
+        ? [
+            rest("Earlier versions of this file", "history", () => openHistory(), "", "file history restore undo"),
+            rest("Set a writing goal", "target", askGoal, "", "words count"),
+            rest("Go back", "arrow-left", () => goPlace("back"), kc("back"), "previous place"),
+            rest("Go forward", "arrow-right", () => goPlace("forward"), kc("forward"), "next place"),
+            rest("Save", "save", () => flushSave(true), kc("save"), "file"),
+          ]
+        : []),
+      ...(labels.length ? [rest("Rename a label", "tag", () => renameLabelAtCaret() || pickLabel(), kc("rename-label"), "reference key")] : []),
+      ...(has ? [rest(showCounts() ? "Hide word counts in the outline" : "Show word counts in the outline", "list-tree", toggleCounts, "", "section")] : []),
+      rest("New document", "add", askNewProject, "", "project create"),
+      rest("Open a folder", "folder-opened", openFolder, "", "project"),
+      ...(root ? [rest("New file", "new-file", () => startNew("file")), rest("New folder", "new-folder", () => startNew("folder"))] : []),
+      ...(moving ? [rest(`Move ${baseName(moving)} to a folder`, "folder", () => pickFolder(moving))] : []),
+      rest("Autocomplete settings", "sparkle", () => openSettings("ac-settings"), "", "ai model grey"),
+      rest(`Turn autocomplete ${acToggle.checked ? "off" : "on"}`, "sparkle", () => acToggle.click(), "", "ai grey"),
+      rest("Suggestions settings", "lightbulb", () => openSettings("ck-settings"), "", "ai spelling grammar proofread"),
+      rest("Edits settings", "edit", () => openSettings("ed-settings"), "", "ai model"),
+      rest("Chat settings", "comment", () => openSettings("ch-settings"), "", "ai model api"),
+      rest(numbersOn ? "Hide line numbers" : "Show line numbers", "list-ordered", toggleNumbers),
+      rest(autosave ? "Turn auto save off" : "Turn auto save on", "save", () => $("sb-autosave").click()),
+      rest("Zoom in", "zoom-in", () => setZoom(zoom + 0.1), kc("zoom-in"), "larger bigger"),
+      rest("Zoom out", "zoom-out", () => setZoom(zoom - 0.1), kc("zoom-out"), "smaller"),
+      rest("Normal size", "screen-normal", () => setZoom(1), kc("zoom-reset"), "reset zoom"),
+      rest("Keyboard shortcuts", "keyboard", openShortcuts, kc("shortcuts"), "keys help"),
+      rest("Check Setup", "tools", () => send({ type: "check_setup" }), "", "install help problem"),
+      rest("Look: follow the system", "color-mode", () => pickTheme(null), "", "theme color"),
+      ...THEMES.flatMap((t) => (t === "-" ? [] : [rest(`Look: ${t[1]}`, "color-mode", () => pickTheme(t[0]), "", "theme color")])),
+    ],
+  }
+}
+
+// The box finds anything. The first character can narrow it: > what to do, @ headings, # labels.
+const FIND_HELP = "Type > for commands only, @ for headings, # for labels"
+function openFinder(start = "") {
+  const heads = sections()
+  const caret = current ? lineOf(ta.selectionStart) : 0
+  const here = heads.filter((h) => h.line <= caret).length - 1
+  const { now, rest } = actions()
+  const open = fileItems()
+  const inDoc = sectionItems(heads, here)
+  const all = [...now, ...open.slice(0, 6), ...inDoc, ...open.slice(6), ...rest, ...inserts()]
+  const none = "Nothing found. Try a file name, a heading or what you want to do."
+  openPalette({
+    help: FIND_HELP,
+    ask: "A file, a heading or what you want to do",
+    find(typed): Found {
+      const q = typed.trimStart()
+      const query = q.slice(1).trim()
+      if (q[0] === ">") return { items: search([...now, ...rest, ...inserts()], query, 200), query, none: "Nothing like that to do. Try another word." }
+      if (q[0] === "@")
+        return { items: search(inDoc, query, 400), query, at: query ? 0 : here, none: !has() ? "Open a document to see its headings." : inDoc.length ? "No heading like that. Try a word from it." : `No headings yet. ${OUTLINE_HINT[lang]}` }
+      if (q[0] === "#")
+        return { items: search(labelItems(), query, 200), query, none: !root ? "Open a folder to see its labels." : labels.length ? "No label like that. Try another word." : `No labels in this folder yet. ${LABEL_HINT[lang]}` }
+      return { items: search(q ? [...all, ...labelItems()] : all, q), query: q, none }
+    },
+  }, start)
+}
+const has = () => !!current && !!syntax()
+
+/** The same box, asking for one thing. */
+const pickLabel = () => openPalette({ ask: "Which label gets a new name?", find: (q) => ({ items: search(labelItems((l) => startLabelRename(l.name, l.path)), q, 200), query: q, none: "No label like that. Try another word." }) })
+const pickFolder = (path: string) => {
+  const to = ["", ...dirs].filter((d) => canMoveTo(path, d)).map((d): Item => ({ group: "Move it to", label: d || "The top level of the project", icon: "folder", run: () => moveInto(path, d) }))
+  openPalette({ ask: `Where does ${baseName(path)} go?`, find: (q) => ({ items: search(to, q, 200), query: q, none: "No other folder to move it to. Make a folder first, or try another name." }) })
+}
+const askGoal = () =>
+  openPalette({
+    ask: "How many words do you want to add?",
+    find(q) {
+      const n = parseGoal(q)
+      return {
+        items: n ? [{ group: "Writing goal", label: `Add ${n.toLocaleString()} words to this file`, icon: "target", run: () => setGoal(n) }] : [],
+        query: "",
+        none: q.trim() ? `Type a whole number from 1 to ${MAX_GOAL.toLocaleString()}, for example 500.` : "For example 500. The count under the page shows how far you are.",
+      }
+    },
+  })
+$("find").onclick = () => openFinder()
+// The keys that open the box also work inside it.
+$("palette").addEventListener("keydown", (e) => {
+  const id = docShortcut(e)
+  const start = { "open-file": "", commands: ">", sections: "@" }[id as string]
+  if (start === undefined) return
+  e.preventDefault()
+  if (start === "" && !$<HTMLInputElement>("palette-input").value) $<HTMLDialogElement>("palette").close()
+  else openFinder(start)
+})
+
+// "/" on an empty line offers what can go there; the letters after it choose.
+let slashAt = -1
+function offerSlash(typed = false) {
+  const { from, to } = view.state.selection.main
+  const line = doc().lineAt(from)
+  const said = /^\s*\/([\p{L}\d ]{0,20})$/u.exec(line.text.slice(0, from - line.from))
+  if (!said || from !== to || from !== line.to || !syntax() || (!typed && !slashOpen()) || (slashAt !== line.from && said[1])) {
+    slashAt = -1
+    return closeSlash()
+  }
+  slashAt = line.from
+  // Bold, italic and the like need words to work on; an empty line has none.
+  const items = inserts().filter((it) => !/^(Bold|Italic|Code|Comment out)$/.test(it.label)).map((it) => ({
+    ...it,
+    run: () => {
+      const l = doc().lineAt(ta.selectionStart)
+      edit(l.from, l.to, "")
+      it.run()
+    },
+  }))
+  showSlash(items, said[1])
+  if (slashOpen()) floatAt($("slash"), line.from, line.from)
+}
+
+// ---------- the rest of the tools, put away behind one button ----------
+
+let numbersOn = store.get("numbers") === "on"
+function toggleNumbers() {
+  numbersOn = !numbersOn
+  store.set("numbers", numbersOn ? "on" : "off")
+  showNumbers(numbersOn)
+  renderNumbers()
+}
+const renderNumbers = () => ($("sb-numbers").innerHTML = `${icon("list-ordered")} <span>Line numbers</span><span class="keys">${numbersOn ? "On" : "Off"}</span>`)
+renderNumbers()
+if (numbersOn) showNumbers(true)
+const options = $("options")
+$("more").onclick = () => {
+  options.hidden = !options.hidden
+  if (options.hidden) return
+  const r = $("more").getBoundingClientRect()
+  options.style.left = `${r.right - options.offsetWidth}px`
+  options.style.top = `${r.bottom + 4}px`
+  options.querySelector("button")!.focus()
+}
+options.addEventListener("click", (e) => (e.target as HTMLElement).closest("button") && (options.hidden = true))
+options.addEventListener("keydown", (e) => {
+  const items = [...options.querySelectorAll("button")]
+  const i = items.indexOf(document.activeElement as HTMLButtonElement)
+  if (e.key === "Escape") {
+    options.hidden = true
+    $("more").focus()
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault()
+    items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus()
+  }
+})
+document.addEventListener("mousedown", (e) => {
+  if (!options.contains(e.target as Node) && !$("more").contains(e.target as Node)) options.hidden = true
+  if (!$("slash").contains(e.target as Node)) closeSlash()
+})
+$("sb-numbers").onclick = toggleNumbers
+$("sb-focus").onclick = () => toggleFocus()
+$("sb-history").onclick = () => openHistory()
+$("sb-setup").onclick = () => send({ type: "check_setup" })
+
+// ---------- saving: the text on screen is never dropped before the disk has it ----------
+
+let saveTimer = 0
+let saved = "" // the text as it is on disk
+let holdSave = false // a question about the file on disk waits for the writer's choice
+let saveError = "" // why the last save failed
+let autosave = store.get("autosave") !== "off"
+const saving = new Map<number, { path: string; text: string; done: (error: string) => void }>()
+
+// While a question about the file waits nothing is saved: the text goes to Earlier Versions, so that a
+// crash or the wrong button cannot lose it.
+let keptAt = 0
+function keepVersion(content: string) {
+  keptAt = Date.now()
+  send({ type: "snapshot", path: current, content })
+}
+
+const LONGEST = 5000 // typing without a pause is saved at least this often
+let unsavedSince = 0
 function scheduleSave() {
   clearTimeout(saveTimer)
   updateDirty()
-  if (holdSave) return
+  if (holdSave) return void (Date.now() - keptAt > 60_000 && keepVersion(ta.value))
+  if (!isDirty()) unsavedSince = 0
+  else if (autosave && Date.now() - (unsavedSince ||= Date.now()) > LONGEST) return void flushSave()
   // With auto save off, review decisions are still remembered; the text waits for Cmd+S.
   saveTimer = window.setTimeout(() => (autosave ? flushSave() : sendReview()), 400)
 }
 
-// While a disk conflict waits for the writer, only Cmd+S and "Keep mine" (force) save.
-// Resolves with why the save failed, or "" (saved, or nothing to report).
+let baseText: { base: Text | null; text: string | null } = { base: null, text: null }
+function baseline() {
+  const base = baseOf(view.state)
+  if (base !== baseText.base) baseText = { base, text: base?.toString() ?? null }
+  return baseText.text
+}
+
+// While a question about the disk waits, only Cmd+S and the writer's choice (force) save.
+// Resolves with why the save failed, or "".
 function flushSave(force = false): Promise<string> {
   clearTimeout(saveTimer)
+  unsavedSince = 0
   if ((holdSave && !force) || !current) return Promise.resolve("")
-  holdSave = false
+  endQuestion()
+  return save(current, ta.value, baseline())
+}
+function save(path: string, content: string, base: string | null): Promise<string> {
   const req = ++reqSeq
-  const answer = new Promise<string>((done) => saving.set(req, { path: current!, text: ta.value, done }))
-  send({ type: "save", req, path: current, content: ta.value, baseline })
+  const answer = new Promise<string>((done) => saving.set(req, { path, text: content, done }))
+  send({ type: "save", req, path, content, baseline: base })
+  updateDirty()
   return answer
 }
 
-const sendReview = () => current && send({ type: "review", path: current, baseline })
+// The app answered a save. A failed one stays on screen as "Not saved", with its text.
+function onSaved(req: number, error: string, written = true) {
+  const s = saving.get(req)
+  if (!s) return false
+  saving.delete(req)
+  if (s.path === current) {
+    if (error && error !== saveError) {
+      question(`${baseName(s.path)} is not saved. ${error} Your text is still here.`, [{ label: "Try Again", run: () => flushSave(true) }], false)
+    }
+    if (!error && written) {
+      saved = s.text
+      if (saveError) endQuestion()
+    }
+    saveError = error
+  } else if (error) {
+    // Its file is no longer open: the text lives here until it is written or let go.
+    question(`${baseName(s.path)} is not saved. ${error} Its text is kept here.`, [
+      { label: "Try Again", run: () => save(s.path, s.text, null) },
+      { label: "Copy Its Text", run: () => navigator.clipboard.writeText(s.text) },
+    ], false)
+  }
+  s.done(error)
+  updateDirty()
+  return true
+}
+
+const sendReview = () => current && send({ type: "review", path: current, baseline: baseline() })
 const isDirty = () => !!current && ta.value !== saved
 let baseTitle = APP_NAME
 
+let toldUnsaved = false
 function updateDirty() {
+  // The Mac may quit the app without a word to this page: the app must know what is not on the disk.
+  const unsaved = isDirty() || saving.size > 0
+  if (unsaved !== toldUnsaved) send({ type: "unsaved", yes: (toldUnsaved = unsaved) })
   const dirty = !autosave && isDirty()
   $("tab").classList.toggle("dirty", dirty)
   document.title = (dirty ? "\u25cf " : "") + baseTitle
+  renderSaved()
+}
+function renderSaved() {
+  const el = $("sb-saved")
+  el.hidden = !current
+  const [word, state] = holdSave ? ["Not saved: your choice is needed", "bad"] : saveError ? ["Not saved", "bad"] : !isDirty() ? ["Saved", ""] : autosave ? ["Saving\u2026", ""] : ["Not saved yet", "wait"]
+  if (el.textContent !== word) el.textContent = word
+  el.className = `item ${state}`
 }
 
 // Typing waits while the open text is being replaced, so nothing typed meanwhile can be lost.
@@ -576,18 +799,19 @@ function holdTyping(on: boolean) {
   if (!on) leaving = 0
 }
 
-// Before another file or folder replaces the open text. True once the disk has the text or the
-// writer chose Don't Save; false means they stay. Typing waits from here: see leaveThen.
+// Before another file or folder replaces the open one. False means the writer stays.
 async function leaveCurrent(): Promise<boolean> {
   holdTyping(true)
+  flushSmart()
   let answer = autosave && !holdSave ? "save" : ""
   while (current && isDirty()) {
     const name = baseName(current)
     answer ||= await ask(`Save changes to ${name}?`, "If you don't save, your changes since the last save are lost.")
     if (answer === "discard") {
       clearTimeout(saveTimer)
-      ta.value = saved
-      invalidateDiagnostics()
+      endQuestion()
+      saveError = ""
+      load(saved, lang, levelOf)
       render()
       updateDirty()
       break
@@ -597,9 +821,7 @@ async function leaveCurrent(): Promise<boolean> {
       return false
     }
     const error = await flushSave(true)
-    answer = error
-      ? (await ask(`${name} was not saved`, `${error} Your changes are still here. Save tries again. Don't Save drops them.`)) || "cancel" // Escape stays
-      : autosave && !holdSave ? "save" : ""
+    answer = error ? (await ask(`${name} was not saved`, `${error} Your text is still here. Save tries again. Don't Save drops what you wrote since the last save.`)) || "cancel" : holdSave ? "" : "save"
   }
   return true
 }
@@ -614,33 +836,46 @@ async function leaveThen(msg: object) {
   return ok
 }
 
-let conflict: HTMLElement | null = null // the question about a disk change where the writer typed
+// A question about the open file's text. It stays until it is answered.
+let asked: HTMLElement | null = null
+function question(message: string, actions: { label: string; run: () => void }[], hold = true) {
+  asked?.remove()
+  clearTimeout(saveTimer)
+  holdSave = hold
+  asked = toast(message, "error", actions, true)
+  updateDirty()
+}
+function endQuestion() {
+  holdSave = false
+  asked?.remove()
+  asked = null
+}
 
 // The open file changed on disk (the agent, another program, a restore).
 function onDiskChange(content: string, base: string | null) {
   if (!isDirty()) {
-    applyContent(content, base)
-    saved = content
+    endQuestion()
+    applyContent(base, changesTo(ta.value, content))
+    saved = ta.value
     return updateDirty()
   }
   // Unsaved typing and a change on disk: keep both when they touch different places.
-  const change = rebase(saved, ta.value, content)
-  if (change) {
-    applyContent(content, base, change)
+  const both = merge(saved, ta.value, content)
+  if (both) {
+    endQuestion()
+    applyContent(base, both)
     saved = content
     return scheduleSave()
   }
   // Same place: the writer decides. Nothing is saved until then.
-  clearTimeout(saveTimer)
-  holdSave = true
-  const name = baseName(current!)
-  conflict?.remove()
-  conflict = toast(`${name} changed on disk where you have unsaved changes.`, "error", [
+  keepVersion(content)
+  keepVersion(ta.value)
+  question(`${baseName(current!)} changed on disk where you have unsaved changes.`, [
     {
       label: "Use the disk version",
       run: () => {
-        holdSave = false
-        applyContent(content, base)
+        endQuestion()
+        applyContent(base, changesTo(ta.value, content))
         saved = content
         updateDirty()
       },
@@ -649,7 +884,7 @@ function onDiskChange(content: string, base: string | null) {
       label: "Keep mine",
       run: () => {
         saved = content
-        holdSave = false
+        endQuestion()
         if (autosave) flushSave(true)
         updateDirty()
       },
@@ -657,29 +892,50 @@ function onDiskChange(content: string, base: string | null) {
   ])
 }
 
-// New content from disk (`c` is how the text changes). With a baseline, the difference
-// becomes changes to review.
-function applyContent(content: string, base: string | null, c = minimalChange(ta.value, content)) {
-  if (base == null) baseline = null
-  else if (baseline == null) baseline = base
-  if (c.from !== c.to || c.insert) edit(c.from, c.to, c.insert, true)
-  // Open the review view, unless the writer is typing right now.
-  if (baseline != null && Date.now() - lastTyped > 2000) setMode("review")
+// Changes from disk. With a base, they are marked for the writer to accept or reject. What the
+// writer typed since the last save is in the text but not in the base from disk: it is not marked.
+const onDisk = Annotation.define<boolean>()
+function applyContent(base: string | null, changes: Change[]) {
+  const old = baseOf(view.state)
+  const effects = base == null ? (old ? [setBase.of({ base: null })] : []) : old ? [] : [setBase.of({ base: base === saved ? doc() : toText(base) })]
+  if (changes.length || effects.length) view.dispatch({ changes, effects, annotations: [onDisk.of(true), fromAgent.of(true)], userEvent: "agent" })
   scheduleRender()
 }
 
+let goneFile: { path: string; at: number; notice: HTMLElement } | null = null
+// The open file was deleted by someone else. Its text is never dropped with it.
+function onGone(path: string) {
+  const text = ta.value
+  const back = () => {
+    if (current !== path) save(path, text, null).then((e) => e || send({ type: "open_file", path }))
+    else {
+      saved = ""
+      flushSave(true)
+    }
+  }
+  if (!isDirty()) {
+    closeFile()
+    goneFile = { path, at: Date.now(), notice: toast(`${path} was deleted.`, "info", text.trim() ? [{ label: "Put It Back", run: back }] : [], true) }
+    return
+  }
+  question(`${path} was deleted, but you have text here that was not saved yet.`, [
+    { label: "Put It Back", run: back },
+    { label: "Close Without Saving", run: () => closeFile() },
+  ])
+}
+
 // The open file changes: nothing meant for the old one (a suggestion, an edit or a citation
-// on its way, a disk conflict) may land in the new one.
+// on its way, a question about its disk copy) may land in the new one.
 function dropFileState() {
+  openSmart(null) // its comments are saved first
   closeFind(false)
   clearGhost()
   closeCard()
   $("diagnostic-card").hidden = true
   closeRewrite()
   menu.hidden = true
-  holdSave = false
-  saveError?.remove()
-  conflict?.remove()
+  endQuestion()
+  saveError = ""
   inlineWant = acWant = null
   box.hidden = true
   acBusy = false
@@ -688,31 +944,36 @@ function dropFileState() {
 
 // Only after leaveCurrent: the open text is on disk or dropped by the writer.
 function openFile(path: string, content: string, base: string | null) {
+  // Keys pressed while this file was on its way belong to the one still open.
+  if (isDirty() && !holdSave) flushSave()
   const from = current && current !== path ? here() : null
   savePos()
   dropFileState()
   current = path
   rememberFile(path)
   lang = langOf(path)
-  baseline = base
-  ta.value = content // a new file starts a fresh undo history
-  resetLayer()
-  saved = content
-  ta.setSelectionRange(0, 0)
-  ta.scrollTop = 0
-  setMode(base != null ? "review" : "edit")
+  load(content, lang, levelOf)
+  if (base != null) view.dispatch({ effects: setBase.of({ base: toText(base) }), annotations: [onDisk.of(true), Transaction.addToHistory.of(false)] })
+  saved = ta.value
   render()
   const jump = pendingJump?.path === path ? pendingJump : null
   const spot = jump || base != null ? null : loadPos()[path]
   if (spot) restorePos(spot)
+  // A new document: the first words typed are its title.
+  const title = spot || jump || base != null ? null : /(?:^# |^title: "|\\title\{|\[)(?=Untitled\b)/m.exec(ta.value)
+  if (title) {
+    const at = title.index + title[0].length
+    jumpSel = [at, at + 8]
+    ta.setSelectionRange(at, at + 8)
+  }
   if (from && jump?.track !== false) leave(trail, from, { path, line: jump?.line ?? spot?.line ?? 0, col: jump?.col ?? spot?.col ?? 0 })
   renderTree()
   renderTab()
   renderLabels() // its hint is for this file's language
   renderOutline()
   // Take the keyboard only if the writer is not typing somewhere else (a name box, the chat).
-  const busy = document.activeElement?.matches("input, textarea, select") && document.activeElement !== ta
-  if (mode === "edit" && !busy) ta.focus({ preventScroll: true })
+  const busy = document.activeElement?.matches("input, textarea, select")
+  if (!busy) ta.focus()
   // Typst previews main.typ when there is one, and LaTeX its main file (the app finds it).
   const target = lang === "text" ? null : lang === "typst" && files.includes("main.typ") ? "main.typ" : path
   if (target && target !== previewing) {
@@ -726,123 +987,137 @@ function openFile(path: string, content: string, base: string | null) {
 function closeFile(message?: string) {
   dropFileState()
   current = null
-  baseline = null
-  ta.value = ""
   saved = ""
-  setMode("edit")
+  load("", "text", levelOf)
   render()
   renderTab()
   renderOutline()
   if (message) toast(message, "info")
 }
 
-// ---------- track changes: review view ----------
+// ---------- the red pencil: accept or reject each change, in the text ----------
 
-function setMode(m: "edit" | "review") {
-  if (m === "review" && baseline == null) m = "edit"
-  mode = m
-  rv.hidden = m !== "review"
-  for (const c of $("format-bar").querySelectorAll<HTMLButtonElement | HTMLSelectElement>("button, select")) c.disabled = m === "review"
-  if (m === "review") {
-    closeFind(false)
-    clearGhost()
-    renderReview()
-  }
-  updateReviewUI()
+function decide(i: number, yes: boolean) {
+  const spec = (yes ? accept : reject)(view.state, i)
+  if (!spec) return
+  const at = chunks()[i].from
+  const kinds = new Set(penMarks().filter((m) => m.chunk === i).map((m) => m.kind))
+  view.dispatch(spec)
+  // A paragraph with several kinds of change does not say which one was not wanted.
+  if (kinds.size === 1) learn([...kinds][0], yes ? 0 : 1)
+  // On to the next one, unless it was the last.
+  const next = chunks()[i] ?? chunks()[0]
+  const to = next?.marks[0].from ?? at
+  ta.setSelectionRange(to, to)
+  if (next) reveal(to, true)
+  ta.focus()
 }
-
-function renderReview() {
-  const doc = ta.value
-  const base = baseline ?? ""
-  const scroll = rv.scrollTop
-  const plain = (s: string) => highlightHTML(s.replace(/\n$/, ""), lang)
-  let out = ""
-  let pos = 0
-  chunks.forEach((c, i) => {
-    out += plain(doc.slice(pos, c.fromB))
-    let inner = ""
-    let at = c.fromB
-    for (const ch of c.changes) {
-      const fb = c.fromB + ch.fromB
-      const tb = c.fromB + ch.toB
-      inner += esc(doc.slice(at, fb))
-      if (ch.toA > ch.fromA) inner += `<del>${esc(base.slice(c.fromA + ch.fromA, c.fromA + ch.toA))}</del>`
-      if (tb > fb) inner += `<ins>${esc(doc.slice(fb, tb))}</ins>`
-      at = tb
-    }
-    inner += esc(doc.slice(at, c.endB))
-    out +=
-      `<div class="chunk${i === focusChunk ? " focused" : ""}" data-i="${i}">` +
-      `<div class="chunk-bar"><span>Change ${i + 1} of ${chunks.length}</span>` +
-      `<button class="btn secondary sm" data-act="reject" data-i="${i}">${icon("discard")}Reject</button>` +
-      `<button class="btn primary sm" data-act="accept" data-i="${i}">${icon("check")}Accept</button></div>` +
-      `<div>${inner.replace(/\n$/, "")}</div></div>`
-    pos = Math.min(doc.length, c.toB)
-  })
-  out += plain(doc.slice(pos))
-  rv.innerHTML = out
-  rv.scrollTop = scroll
-}
-
-function acceptChunk(i: number) {
-  const c = chunks[i]
-  const base = baseline
-  if (!c || base == null) return
-  const doc = ta.value
-  let insert = doc.slice(c.fromB, Math.max(c.fromB, c.toB - 1))
-  if (c.fromB !== c.toB && c.toA <= base.length) insert += "\n"
-  baseline = base.slice(0, c.fromA) + insert + base.slice(Math.min(base.length, c.toA))
-  focusChunk = Math.max(0, Math.min(i, chunks.length - 2))
-  render()
-  scheduleSave()
-}
-
-function rejectChunk(i: number) {
-  const c = chunks[i]
-  const base = baseline
-  if (!c || base == null) return
-  const doc = ta.value
-  let insert = base.slice(c.fromA, Math.max(c.fromA, c.toA - 1))
-  if (c.fromA !== c.toA && c.toB <= doc.length) insert += "\n"
-  focusChunk = Math.max(0, Math.min(i, chunks.length - 2))
-  edit(c.fromB, Math.min(doc.length, c.toB), insert)
-  render()
-}
-
-rv.addEventListener("click", (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLElement>("button[data-act]")
-  if (!b) return
-  const i = Number(b.dataset.i)
-  if (b.dataset.act === "accept") acceptChunk(i)
-  else rejectChunk(i)
-  rv.querySelector<HTMLElement>(`.chunk[data-i="${focusChunk}"] button[data-act="accept"]`)?.focus({ preventScroll: true })
-})
 
 function goToChunk(step: number) {
-  if (!chunks.length) return
-  focusChunk = (focusChunk + step + chunks.length) % chunks.length
-  if (mode === "review") {
-    renderReview()
-    const el = rv.querySelector<HTMLElement>(`.chunk[data-i="${focusChunk}"]`)
-    el?.scrollIntoView({ block: "center" })
-    el?.querySelector<HTMLElement>('button[data-act="accept"]')?.focus({ preventScroll: true })
-  } else {
-    const pos = chunks[focusChunk].fromB
-    ta.focus({ preventScroll: true })
-    ta.setSelectionRange(pos, pos)
-    const line = hl.children[lineOf(pos)] as HTMLElement | undefined
-    if (line) ta.scrollTop = Math.max(0, line.offsetTop - 60)
-  }
+  const all = chunks()
+  if (!all.length) return
+  const pos = ta.selectionStart
+  const on = chunkAt(pos)
+  const after = all.findIndex((c) => c.from > pos)
+  const i = on >= 0 ? on + step : step > 0 ? (after < 0 ? 0 : after) : (after < 0 ? all.length : after) - 1
+  const c = all[(i + all.length) % all.length]
+  const at = c.marks[0].from
+  ta.setSelectionRange(at, at)
+  reveal(at)
+  ta.focus()
   updateReviewUI()
 }
 
+// Why the agent changed it, and which changes are alike. The notes stay with the project until
+// all its changes are decided.
+type PenMark = RedMark & { chunk: number; was: string; now: string; line: string; at: number; kind: string }
+let notes: Note[] = []
+const notesKey = () => `why:${root}`
+const refusedKey = () => `refused:${root}`
+let penCache: { chunks: unknown; notes: unknown; path: unknown; marks: PenMark[] } = { chunks: null, notes: null, path: null, marks: [] }
+function penMarks(): PenMark[] {
+  const all = chunks()
+  if (penCache.chunks !== all || penCache.notes !== notes || penCache.path !== current) {
+    const marks = all.flatMap((c, chunk) =>
+      c.marks.map((m) => {
+        const l = doc().lineAt(m.from)
+        const pen = { ...m, chunk, was: m.removed, now: doc().sliceString(m.from, m.to), line: l.text, at: m.from - l.from }
+        return { ...pen, kind: kindOf(notes, current ?? "", pen) }
+      }),
+    )
+    penCache = { chunks: all, notes, path: current, marks }
+  }
+  return penCache.marks
+}
+function addNotes(more: Note[]) {
+  notes = [...more, ...notes].slice(0, 500) // the newest say it best
+  store.set(notesKey(), JSON.stringify(notes))
+  updateReviewUI()
+}
+function loadNotes() {
+  try { notes = JSON.parse(store.get(notesKey()) ?? "[]") } catch { notes = [] }
+}
+
+/** The mark at the caret, or else the first one of its paragraph. */
+function markHere(): PenMark | null {
+  const at = ta.selectionStart
+  const near = penMarks().filter((m) => m.chunk === chunkAt(at))
+  return near.find((m) => m.from <= at && at <= m.to) ?? near[0] ?? null
+}
+function settleAlike(yes: boolean) {
+  const kind = markHere()?.kind
+  const alike = penMarks().filter((m) => kind && m.kind === kind)
+  const spec = settleMarks(view.state, alike, yes)
+  if (!spec) return
+  view.dispatch(spec)
+  ta.focus()
+  learn(kind!, yes ? 0 : alike.length)
+}
+$("accept-alike").onclick = () => settleAlike(true)
+$("reject-alike").onclick = () => settleAlike(false)
+
+// The same kind of change turned down three times: offer to tell the agent, once.
+const NEVER = -1
+let offered: HTMLElement | null = null
+function learn(kind: string, refused: number) {
+  if (!kind || !root) return
+  let counts: Record<string, number> = {}
+  try { counts = JSON.parse(store.get(refusedKey()) ?? "{}") } catch {}
+  if (counts[kind] === NEVER) return
+  const keep = (n: number) => store.set(refusedKey(), JSON.stringify({ ...counts, [kind]: n }))
+  const n = refused ? (counts[kind] ?? 0) + refused : 0
+  keep(n)
+  if (n < 3) return
+  offered?.remove()
+  const at = root
+  const rule = ruleFor(kind)
+  offered = toast(`You turned down ${n} changes to your ${kind}. Give the agent this rule? "${rule}"`, "info", [
+    { label: "Add the Rule", run: () => at === root && (keep(NEVER), send({ type: "add_rule", rule })) },
+    { label: "No", run: () => at === root && keep(NEVER) },
+  ], true)
+}
+
+let reviewShown = ""
 function updateReviewUI() {
-  const n = chunks.length
+  const n = chunks().length
+  const i = n ? chunkAt(ta.selectionStart) : -1
+  const here = i < 0 ? null : markHere()
+  const why = here ? noteFor(notes, current ?? "", here)?.why ?? "" : ""
+  const same = here?.kind ? penMarks().filter((m) => m.kind === here.kind) : []
+  const alike = same.some((m) => m.chunk !== i) ? same.length : 0 // all in this paragraph: Accept does it
+  const key = `${n}:${i}:${current}:${why}:${here?.kind}:${alike}:${[...changed].join()}`
+  if (key === reviewShown) return
+  reviewShown = key
   $("review-bar").hidden = !n
-  if (n) {
-    focusChunk = Math.min(focusChunk, n - 1)
-    $("review-count").textContent = mode === "review" ? `${focusChunk + 1} of ${n}` : `${n} change${n > 1 ? "s" : ""}`
-    $("review-toggle").innerHTML = mode === "review" ? `${icon("edit")} Edit text` : `${icon("diff")} Show changes`
+  $("review-count").textContent = i < 0 ? `${n} change${n === 1 ? "" : "s"}` : `${i + 1} of ${n}`
+  $("accept-one").hidden = $("reject-one").hidden = i < 0
+  $("review-why").hidden = !why && alike < 2
+  $("why-text").textContent = why
+  $("alike").hidden = alike < 2
+  if (alike > 1) {
+    $("alike-count").textContent = signsOf(here!) ? `${alike} changes to ${here!.kind}` : `${alike} changes: ${here!.kind}`
+    $("accept-alike").textContent = `Accept the ${alike}`
+    $("reject-alike").textContent = `Reject the ${alike}`
   }
   const undo = $("undo-op")
   undo.hidden = !(n && lastOp && current && lastOp.paths.includes(current))
@@ -850,15 +1125,10 @@ function updateReviewUI() {
   renderReviewStatus()
 }
 
-$("review-toggle").onclick = () => {
-  setMode(mode === "review" ? "edit" : "review")
-  if (mode === "edit") ta.focus()
-}
+$("accept-one").onclick = () => decide(chunkAt(ta.selectionStart), true)
+$("reject-one").onclick = () => decide(chunkAt(ta.selectionStart), false)
 $("accept-all").onclick = () => {
-  baseline = null
-  setMode("edit")
-  render()
-  scheduleSave()
+  view.dispatch({ effects: setBase.of({ base: null }), userEvent: "accept" })
   ta.focus()
 }
 // The newest rename or replace across files, which one click can undo while it is the latest.
@@ -910,13 +1180,9 @@ function offerUndo(kind: "replace" | "rename", r: { op?: number; paths?: string[
 }
 $("undo-op").onclick = undoOperation
 $("reject-all").onclick = () => {
-  const base = baseline
-  if (base == null) return
-  edit(0, ta.value.length, base)
-  baseline = null
-  setMode("edit")
-  render()
-  scheduleSave()
+  const spec = settleMarks(view.state, chunks().flatMap((c) => c.marks), false)
+  if (!spec) return
+  view.dispatch(spec)
   ta.focus()
 }
 $("next-change").onclick = () => goToChunk(1)
@@ -970,7 +1236,6 @@ function buildTree(): TreeNode[] {
 function renderTree() {
   const tree = $("tree")
   $("folder-name").textContent = $("folder-name").title = root ? baseName(root.replace(/\/$/, "")) : "No folder opened"
-  $("no-folder").hidden = !!root
   tree.hidden = !root
   // Keep what the writer is typing in a name box when the tree redraws.
   const prev = document.getElementById("tree-input") as HTMLInputElement | null
@@ -1006,9 +1271,11 @@ function renderTree() {
   }
   newBox("", 0)
   walk(buildTree(), 0)
+  const at = tree.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.path : undefined
   rendering = true
   tree.innerHTML = rows.join("")
   rendering = false
+  if (at) [...tree.querySelectorAll<HTMLElement>(".row")].find((r) => r.dataset.path === at)?.focus({ preventScroll: true })
 
   nameDraft = null
   const input = document.getElementById("tree-input") as HTMLInputElement | null
@@ -1234,7 +1501,19 @@ $("tree").addEventListener("keydown", (e) => {
   } else if (e.key === "Delete" || (e.key === "Backspace" && (e.metaKey || e.ctrlKey))) {
     e.preventDefault()
     trash(path)
+  } else if (/^(Arrow|Home$|End$)/.test(e.key) && !e.altKey && !e.metaKey && !e.ctrlKey) {
+    e.preventDefault()
+    const open = el.getAttribute("aria-expanded")
+    if ((e.key === "ArrowRight" && open === "false") || (e.key === "ArrowLeft" && open === "true")) return el.click()
+    const rows = [...$("tree").querySelectorAll<HTMLElement>(".row[data-path]")]
+    const i = rows.indexOf(el)
+    const up = rows.find((r) => r.dataset.path === parentOf(path)) // Left goes to the folder a file is in
+    const to = { ArrowUp: rows[i - 1], ArrowDown: rows[i + 1], Home: rows[0], End: rows.at(-1), ArrowLeft: up, ArrowRight: open ? rows[i + 1] : undefined }[e.key]
+    to?.focus()
   }
+})
+sidebar.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !e.defaultPrevented && current && (e.target as HTMLElement).closest("button")) ta.focus({ preventScroll: true })
 })
 // Leaving the name box keeps the name, as in VS Code (a redraw is not leaving).
 $("tree").addEventListener("focusout", (e) => {
@@ -1324,7 +1603,7 @@ $("tree").oncontextmenu = (e) => {
     items.push(
       "-",
       { label: "Rename…", keys: kc("rename"), run: () => startRename(path) },
-      { label: "Move to Folder…", run: () => openPalette(MOVE, path) },
+      { label: "Move to Folder…", run: () => pickFolder(path) },
       ...(files.includes(path) ? [{ label: "File History…", run: () => openHistory(path) }] : []),
       { label: "Move to Trash", keys: kc("trash"), run: () => trash(path) },
       "-",
@@ -1345,10 +1624,6 @@ $("sidebar").oncontextmenu = (e) => {
 
 $("new-file").onclick = () => startNew("file")
 $("new-folder").onclick = () => startNew("folder")
-$("collapse-all").onclick = () => {
-  for (const d of dirs) collapsed.add(d)
-  renderTree()
-}
 // ---------- labels: every <label> in the project, and which ones nothing refers to ----------
 
 let labels: { name: string; path: string; line: number; col: number; refs: number }[] = []
@@ -1390,11 +1665,12 @@ function fixRow(n: Nowhere, i: number): string {
 function renderLabels() {
   const open = store.get("labels") !== "closed"
   const unused = labels.filter((l) => !l.refs).length
-  $("labels-head").hidden = $("labels").hidden = !root
+  // Only once there is a label: until then "/" and the search box say how to make one.
+  $("labels-head").hidden = $("labels").hidden = !labels.length
   $("labels-head").setAttribute("aria-expanded", String(open))
   $("labels-head").querySelector(".codicon")!.className = `codicon codicon-chevron-${open ? "down" : "right"}`
   $("labels-count").textContent = [
-    nowhere.length && `${nowhere.length} reference${nowhere.length > 1 ? "s point" : " points"} nowhere`,
+    nowhere.length && `${nowhere.length} broken`,
     unused && `${unused} unused`,
   ].filter(Boolean).join(", ")
   $("labels-count").title = $("labels-count").textContent!
@@ -1523,7 +1799,7 @@ $("labels").oncontextmenu = (e) => {
   showMenu(e.clientX, e.clientY, [{ label: "Rename…", keys: kc("rename-label"), run: () => startLabelRename(l.name, l.path) }])
 }
 
-$("breadcrumbs").onclick = (e) => { if ((e.target as HTMLElement).closest(".section-crumb")) openPalette("@") }
+$("sb-section").onclick = () => openFinder("@")
 
 $("labels-head").onclick = () => {
   store.set("labels", store.get("labels") === "closed" ? "open" : "closed")
@@ -1558,7 +1834,7 @@ const toggleCounts = () => { store.set("outline-words", showCounts() ? "off" : "
 const scheduleOutline = () => {
   outlineStale = true
   clearTimeout(outlineTimer)
-  outlineTimer = window.setTimeout(renderOutline, 200)
+  outlineTimer = window.setTimeout(renderOutline, 200 + doc().length / 400) // a long document waits for a real pause
 }
 const hereIndex = () => {
   const caret = lineOf(ta.selectionStart)
@@ -1620,13 +1896,10 @@ function moveHeading(from: number, to: number): boolean {
   const r = moveSection(ta.value, heads, from, to)
   if (r === "same") return false
   if (r === "inside") return void toast("A section cannot go inside itself."), false
-  if (mode === "review") setMode("edit")
   edit(r.at, r.at + r.cut, r.put)
-  let p = 0
-  for (let n = 0; n < r.line; n++) p = ta.value.indexOf("\n", p) + 1
+  const p = lineStart(r.line)
   ta.setSelectionRange(p, p)
-  const div = hl.children[r.line] as HTMLElement | undefined
-  if (div) ta.scrollTop = Math.max(0, div.offsetTop - ta.clientHeight / 3)
+  reveal(p)
   renderOutline()
   const i = heads.findIndex((h) => h.line === r.line)
   $("outline").querySelector<HTMLElement>(`.row[data-i="${i}"]`)?.focus({ preventScroll: true })
@@ -1641,7 +1914,6 @@ function shiftHeading(i: number, delta: -1 | 1) {
     return void toast(
       r === "top" ? "This section is already at the top level." : r === "bottom" ? "A section inside it is already at the deepest level, so it cannot go lower." : "This heading is written in a form Quire cannot change here. Edit it by hand.",
     )
-  if (mode === "review") setMode("edit")
   edit(r.at, r.at + r.cut, r.put)
   renderOutline()
   $("outline").querySelector<HTMLElement>(`.row[data-i="${i}"]`)?.focus({ preventScroll: true })
@@ -1666,7 +1938,7 @@ $("outline").addEventListener("keydown", (e) => {
     // A moved section is undone from where the writer is: the outline has no undo of its own.
     e.preventDefault()
     ta.focus({ preventScroll: true })
-    document.execCommand(e.shiftKey ? "redo" : "undo")
+    e.shiftKey ? redoTyping() : undoTyping()
   } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault()
     moveHeadingBy(i, e.key === "ArrowUp" ? -1 : 1)
@@ -1760,18 +2032,32 @@ $("outline").addEventListener("pointerdown", (e) => {
   document.addEventListener("keydown", esc, true)
 })
 
-$("open-folder").onclick = $("open-folder-2").onclick = $("start-open").onclick = async () => {
+$("open-folder-2").onclick = $("start-open").onclick = async () => {
   // Unsaved typing belongs to the folder that is open now.
   leaveThen({ type: "open_folder" })
 }
 
-// New project: the kind here, then the app asks for the folder and puts a starter file in it.
-$("new-project").onclick = $("new-project-2").onclick = $("start-new").onclick = async () => {
+const openFolder = () => $("open-folder-2").click()
+
+// A new document: its kind, then the app asks for the folder and puts a starter file in it.
+const KINDS = [
+  ["markdown", "Markdown", "Plain and quick. Notes, posts, reports."],
+  ["typst", "Typst", "A typeset page as you type. Papers, books."],
+  ["latex", "LaTeX", "What journals ask for."],
+  ["quarto", "Quarto", "Text with code that runs."],
+  ["smart", "Smart", "Markdown, with a reader who comments."],
+]
+const sheets = (submit: boolean) =>
+  KINDS.map(([id, name, why]) => `<button type="${submit ? "submit" : "button"}" class="sheet" value="${id}"><b>${name}</b><span>${why}</span></button>`).join("")
+$("start-kinds").innerHTML = sheets(false)
+$("ask-kinds").innerHTML = sheets(true)
+const newProject = (kind: string) => void (kind && leaveThen({ type: "new_project", kind }))
+$("start-kinds").onclick = (e) => newProject((e.target as HTMLElement).closest<HTMLButtonElement>("button")?.value ?? "")
+async function askNewProject() {
   const d = $<HTMLDialogElement>("new-project-ask")
   d.returnValue = ""
   d.showModal()
-  const kind = await new Promise<string>((done) => d.addEventListener("close", () => done(d.returnValue), { once: true }))
-  if (kind) leaveThen({ type: "new_project", kind })
+  d.addEventListener("close", () => newProject(d.returnValue), { once: true })
 }
 
 // ---------- start page: the projects opened last ----------
@@ -1786,13 +2072,19 @@ const recent = (): string[] => {
 let opening = "" // the recent project being opened: forgotten if it cannot be opened
 function renderRecent(list = recent()) {
   store.set("recent", JSON.stringify(list))
-  $("recent-none").hidden = !!list.length
-  // The folder's name, then where it is: two projects may share a name.
+  $("start-recent").hidden = !list.length
+  // The folder's name, how much is written in it, then where it is: two may share a name.
   $("recent").innerHTML = list
-    .map(
-      (p) =>
-        `<li><button type="button" class="start-row" data-open="${esc(p)}" title="${esc(p)}">${icon("folder")}<b>${esc(baseName(p))}</b><span>${esc(p.slice(0, p.lastIndexOf("/")))}</span></button></li>`,
-    )
+    .map((p) => {
+      const words = Number(store.get(`words.${p}`)) || 0
+      const pages = Math.max(1, Math.min(14, Math.ceil(words / 400)))
+      return (
+        `<li><button type="button" class="start-row" data-open="${esc(p)}" title="${esc(p)}">` +
+        `<span class="pile" aria-hidden="true">${"<i></i>".repeat(pages)}</span><b>${esc(baseName(p))}</b>` +
+        `<span class="where">${esc(p.slice(0, p.lastIndexOf("/")).replace(/^\/Users\/[^/]+/, "~"))}</span>` +
+        `<span class="count">${words ? `${words.toLocaleString()} words` : ""}</span></button></li>`
+      )
+    })
     .join("")
 }
 $("recent").onclick = async (e) => {
@@ -1805,14 +2097,14 @@ renderRecent()
 function resetForFolder(newRoot: string) {
   lastOp = null
   trail = newTrail()
-  closePalette(false)
+  $<HTMLDialogElement>("palette").close()
   clearTimeout(saveTimer)
   closeFile()
   invalidateDiagnostics()
   compileMain = null
   compileTool = ""
   compiledMains.clear()
-  typedSent = ""
+  typedSent = null
   previewing = null
   previewKind = ""
   showPreview("")
@@ -1828,30 +2120,28 @@ function resetForFolder(newRoot: string) {
 
 function renderTab() {
   const has = !!current
-  $<HTMLButtonElement>("open-find").disabled = !has
   $("tab").hidden = !has
   $("welcome").hidden = has
   // No project yet: the start page in place of the watermark, and no preview next to it.
   app.classList.toggle("starting", !root)
   $("start").hidden = !!root
-  $("welcome-mark").hidden = $("shortcuts").hidden = $("welcome-keys").hidden = !root
-  $("breadcrumbs").hidden = !has
-  buildFormatBar(lang, mode === "review")
+  $("welcome-mark").hidden = !root
+  buildFormatBar(lang)
+  $("welcome-keys").hidden = !root
   $("format-bar").hidden = !has || !syntax()
   $("export").hidden = !has || !syntax()
+  setPlaceholder(has ? (syntax() ? "Write here. Type / to insert a heading, a figure or an equation." : "Write here.") : "")
   if (current) {
     $("tab-name").textContent = current.split("/").pop()!
     $("tab").title = current
-    $("tab-icon").outerHTML = fileIcon(current).replace("<i ", '<i id="tab-icon" ')
   }
   const folder = root?.split("/").filter(Boolean).pop()
   const title = [current?.split("/").pop(), folder].filter(Boolean).join(" — ")
-  $("window-title").textContent = title
   baseTitle = [title, APP_NAME].filter(Boolean).join(" — ")
   updateDirty()
 }
 
-// ---------- status bar & breadcrumbs (throttled) ----------
+// ---------- words, place and page edges (throttled) ----------
 
 let infoQueued = false
 function scheduleInfo() {
@@ -1865,15 +2155,23 @@ function scheduleInfo() {
 
 const countWords = (s: string) => countWordsIn(lang, s)
 
-const lineText = (n: number) => ta.value.slice(lineStarts[n], (lineStarts[n + 1] ?? ta.value.length + 1) - 1)
-
-function currentHeading(): string | null {
-  for (let n = lineOf(ta.selectionStart); n >= 0; n--) {
-    const h = syntax()?.headingOf(lineText(n))
-    if (h) return headingTitle(lang, h[1])
-  }
-  return null
+// The page edges follow what is on screen.
+function placeEdges() {
+  const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop + view.scrollDOM.clientHeight / 3 - view.documentPadding.top)
+  drawEdges(doc().length, top.from, chunks().map((c) => c.from))
 }
+connectEdges(
+  (pos) => {
+    const at = doc().lineAt(Math.min(pos, doc().length)).from
+    ta.setSelectionRange(at, at)
+    reveal(at)
+    ta.focus()
+  },
+  (from, to) => {
+    const last = heads.filter((h) => h.line < doc().lines && lineStart(h.line) < to).pop()
+    return `${last ? `${headingTitle(lang, last.title)} \u00b7 ` : ""}about page ${Math.floor(from / 2400) + 1}`
+  },
+)
 
 // A writing goal is kept per file: how many words it had when the goal was set.
 const goals = new Map<string, Goal>() // the same, in memory, for when storage is not available
@@ -1910,47 +2208,39 @@ function updateInfo() {
     $("sb-pos").textContent = ""
     $("sb-words").textContent = ""
     $("sb-lang").hidden = true
+    drawEdges(0, 0, [])
     renderChips()
     return
   }
   $("sb-lang").hidden = false
+  placeEdges()
   $("sb-lang").textContent = { typst: "Typst", latex: "LaTeX", quarto: "Quarto", markdown: "Markdown", text: "Plain Text" }[lang]
   const head = ta.selectionStart
-  const line = lineOf(head)
-  $("sb-pos").textContent = `Ln ${line + 1}, Col ${head - lineStarts[line] + 1}`
-  const level = syntax()?.headingOf(lineText(line))?.[0] ?? 0
-  const style = document.getElementById("fmt-heading") as HTMLSelectElement | null
-  if (style) style.value = String(Math.min(level, 4))
+  const line = doc().lineAt(head)
+  $("sb-pos").textContent = `Ln ${line.number}, Col ${head - line.from + 1}`
   clearTimeout(wordsTimer)
   wordsTimer = window.setTimeout(() => {
     const total = countWords(ta.value)
     const picked = ta.selectionEnd > ta.selectionStart ? countWords(ta.value.slice(ta.selectionStart, ta.selectionEnd)) : 0
     if (outlineStale) renderOutline()
     const n = hereIndex()
-    paintWords(total, picked, n >= 0 ? ` · ${sectionCounts[n].toLocaleString()} words in ${headingTitle(lang, heads[n].title)}` : "")
-  }, 250)
-  const crumbs = [...(root ? [root.split("/").filter(Boolean).pop()!] : []), ...current.split("/")]
-  const heading = currentHeading()
-  if (heading) crumbs.push(heading)
-  $("breadcrumbs").innerHTML = crumbs
-    .map((c, i) => (i ? icon("chevron-right") : "") + (heading && i === crumbs.length - 1 ? `<button class="crumb section-crumb" title="Go to section">${esc(c)}</button>` : `<span class="crumb">${esc(c)}</span>`))
-    .join("")
+    paintWords(total, picked)
+    $("sb-section").hidden = n < 0 || sectionCounts[n] === total // the only section says nothing new
+    if (n >= 0) $("sb-section").textContent = `${headingTitle(lang, heads[n].title)}, ${sectionCounts[n].toLocaleString()}`
+    if (root) store.set(`words.${root}`, String(total))
+  }, 250 + doc().length / 400) // counting a long document takes a moment: wait for a real pause
   renderChips()
 }
 
 function renderReviewStatus() {
   const others = [...changed].filter((f) => f !== current)
-  const n = chunks.length
-  if (n) $("sb-review-text").textContent = `${n} change${n > 1 ? "s" : ""} to review`
-  else if (others.length) $("sb-review-text").textContent = `${others.length} file${others.length > 1 ? "s" : ""} to review`
-  $("sb-review").hidden = !(n || others.length)
+  // The bar on the page counts the changes in this file; up here, the other files that wait.
+  const more = chunks().length ? "more " : ""
+  $("sb-review-text").textContent = `${others.length} ${more}file${others.length > 1 ? "s" : ""} to review`
+  $("sb-review").hidden = !others.length
   $("tab").classList.toggle("changed", !!current && changed.has(current))
 }
 $("sb-review").onclick = () => {
-  if (chunks.length) {
-    setMode("review")
-    return
-  }
   const next = [...changed].find((f) => f !== current)
   if (next) leaveThen({ type: "open_file", path: next })
 }
@@ -1966,12 +2256,13 @@ function renderAgentStatus(text?: string) {
   const busy = agentState === "starting" || agentState === "working"
   const label =
     text ??
-    { none: root ? `${name} off · click to start` : "Open a folder to start the agent", starting: `Starting ${name}…`, ready: name, working: `${name} is working…` }[agentState]
-  $("sb-agent").innerHTML = `${icon(busy ? "loading" : "hubot", busy ? "codicon-modifier-spin" : "")} <span>${esc(label)}</span>`
-  const full = root && agentState === "none" ? `${name} is not running. Click to start it.` : agentState === "ready" ? `${name} is ready. Click to open chat.` : label
-  $("sb-agent").classList.toggle("capped", agentState !== "none")
-  $("sb-agent").title = full
-  $("sb-agent").setAttribute("aria-label", full)
+    { none: root ? `${name} is not running. Click to start it.` : "Open a folder to start the agent", starting: `Starting ${name}…`, ready: name, working: `${name} is working…` }[agentState]
+  // An agent this computer has never had is not a fault to warn about: the chat says what it needs.
+  const failed = agentError && agentState === "none" && !/^Could not start (npx|uvx)\b/.test(agentError)
+  const word = busy ? (agentState === "starting" ? "Starting" : "Working") : failed ? "Agent stopped" : "Agent"
+  const html = `${icon(busy ? "loading" : failed ? "warning" : "comment", busy ? "codicon-modifier-spin" : "")}<span>${word}</span>`
+  if ($("sb-agent").innerHTML !== html) $("sb-agent").innerHTML = html
+  $("toggle-chat").title = `${label} (Cmd+J)`
   setAgentReady(chApi() ? chReady() : agentState === "ready" || agentState === "working")
   if ($<HTMLDialogElement>("setup").open || !root) renderSetup()
   renderAgentNote(name, label)
@@ -1996,8 +2287,13 @@ function renderAgentNote(name: string, label: string) {
     slowStart = setTimeout(() => note.lastElementChild!.insertAdjacentHTML("beforeend", hint), 5000)
   } else if (failed) {
     const fix = agentFix ? `<div class="setup-fix"><code>${esc(agentFix)}</code><button type="button" class="btn secondary sm" data-run="agent">Run</button><button type="button" class="btn secondary sm" data-copy="${esc(agentFix)}">Copy</button></div>` : ""
-    note.innerHTML = `${icon("error")}<div><b>${esc(name)} could not start.</b><pre class="setup-said">${esc(agentError)}</pre>${fix}<div class="actions"><button type="button" class="btn primary sm" data-start>Try Again</button><button type="button" class="btn secondary sm" data-setup>Check Setup</button></div></div>`
-    setPanel("chat", true)
+    // The usual reason on a new computer, in plain words. The panel does not open by itself: writing needs no agent.
+    const needs = /^Could not start (npx|uvx)\b/.exec(agentError)?.[1]
+    const why = needs
+      ? `<p>It needs ${needs === "npx" ? "Node.js" : "uv"}, which is not on this computer. Check Setup shows how to get it. You can write, preview and export without an agent.</p>`
+      : `<pre class="setup-said">${esc(agentError)}</pre>`
+    const [first, second] = needs ? ["secondary", "primary"] : ["primary", "secondary"]
+    note.innerHTML = `${icon("error")}<div><b>${esc(name)} could not start.</b>${why}${fix}<div class="actions"><button type="button" class="btn ${first} sm" data-start>Try Again</button><button type="button" class="btn ${second} sm" data-setup>Check Setup</button></div></div>`
   }
 }
 $("agent-note").onclick = (e) => {
@@ -2018,7 +2314,7 @@ $("agent-note").onclick = (e) => {
 
 let agentError = "" // why the agent last failed to start
 let agentFix = "" // the command that fixes it, when the agent says which one it is
-let setupRows: { id: string; label: string; status: string; detail: string; fix: string; fix_label?: string; runnable?: boolean }[] = []
+let setupRows: { id: string; label: string; status: string; detail: string; fix: string; fix_label?: string; runnable?: boolean; site?: string }[] = []
 let readyAgents: string[] = [] // the agents whose starter is on this computer
 let setupRun: { id: string; text: string; failed: boolean; done: boolean } | null = null // the install the page started, and its output so far
 let setupDraft = "" // what the writer has typed to a setup so far, kept across re-renders
@@ -2056,12 +2352,11 @@ function renderSetup() {
       : agentState === "starting"
         ? { status: "busy", detail: "Starting…" }
         : !root
-          ? { status: "off", detail: "It starts when you open a project." }
+          ? { status: "off", detail: "It starts when you open a document." }
           : { status: agentError ? "error" : "off", detail: agentError || "Not running.", start: true }
   const rows = [{ id: "agent", label: name, fix: agentFix, runnable: !!agentFix, ...agent }, ...setupRows]
-  // The same lines in the Check Setup dialog and on the start page.
-  $("setup-rows").innerHTML = $("start-rows").innerHTML = rows
-    .map((r: any) => {
+  // One line of the Check Setup dialog, and of the start page.
+  const line = (r: any) => {
       const detail = r.detail.includes("\n") ? `<pre class="setup-said">${esc(r.detail)}</pre>` : `<span>${esc(r.detail)}</span>`
       const busy = !!setupRun && !setupRun.done
       const running = setupRun?.id === r.id && busy
@@ -2072,14 +2367,18 @@ function renderSetup() {
           : `<button type="button" class="btn secondary sm" data-run="${esc(r.id)}" data-fix="${esc(r.fix)}"${busy ? " disabled" : ""}>Run</button>`
       const fix = r.fix
         ? `<div class="setup-fix">${r.fix_label ? `<span class="muted">${esc(r.fix_label)}</span>` : `<code>${esc(r.fix)}</code>`}${run}<button type="button" class="btn secondary sm" data-copy="${esc(r.fix)}">Copy</button></div>`
-        : ""
+        : r.site
+          ? `<div class="setup-fix"><button type="button" class="btn secondary sm" data-site="${esc(r.id)}">Open ${esc(r.site.split("/")[0])}</button></div>`
+          : ""
       const out = setupRun != null && setupRun.id === r.id ? `<pre class="setup-run${setupRun.failed ? " failed" : ""}">${esc(setupRun.text ?? "") || (busy ? "…" : "")}</pre>` : ""
       // The agent's setup runs in the app now: what it asks, the writer answers here.
       const answer = setupRun?.id === "agent" && busy ? `<div class="setup-in"><input type="text" class="setup-input" value="${esc(setupDraft)}" placeholder="Type your answer and press Enter" autocomplete="off" spellcheck="false"></div>` : ""
       const start = r.start ? `<button type="button" class="btn secondary sm" data-start>${agentError ? "Try Again" : "Start"}</button>` : ""
       return `<li class="setup-row ${r.status}">${icon(SETUP_ICONS[r.status])}<div><b>${esc(r.label)}</b> ${detail}${fix}${out}${answer}${start}</div></li>`
-    })
-    .join("")
+  }
+  $("setup-rows").innerHTML = rows.map(line).join("")
+  // The start page names only what stops the writer now, not everything that works.
+  $("start-rows").innerHTML = rows.filter((r: any) => r.status === "error" || setupRun?.id === r.id).map(line).join("")
   if (answering) {
     const el = $(box).querySelector<HTMLInputElement>(".setup-input")
     if (el) {
@@ -2087,16 +2386,12 @@ function renderSetup() {
       el.setSelectionRange(caret ?? el.value.length, caret ?? el.value.length)
     }
   }
-  const n = readyAgents.length
-  $("start-agents").hidden = !setupRows.length // not looked up yet
-  $("start-agents").querySelector("summary")!.textContent = n ? `${n} agent${n === 1 ? "" : "s"} can start on this computer` : "No agent can start on this computer yet"
-  $("start-agents").querySelector("p")!.textContent = readyAgents.join(", ")
   // What the chosen agent will do, said where it is chosen: on the start page.
   $("start-agent-note").textContent = !setupRows.length
-    ? `${name} starts when you open a project.`
+    ? `${name} starts when you open a document.`
     : readyAgents.includes(name)
-      ? `${name} will start when you open a project.`
-      : `${name} can't start on this computer yet — what it needs is below.`
+      ? `${name} will start when you open a document.`
+      : `${name} can't start on this computer yet: see below. You can write without it.`
 }
 // The start page shows what this computer has: looked up when it shows, and again when the
 // writer comes back to the window (from installing something, say).
@@ -2113,6 +2408,7 @@ $("setup-rows").onclick = $("start-rows").onclick = (e) => {
         if (b.textContent === "Copied") b.textContent = "Copy" // back, unless copied again or re-rendered
       }, 1500)
     })
+  else if (b?.dataset.site) send({ type: "open_site", id: b.dataset.site })
   else if (b?.dataset.run)
     startSetupRun(b.dataset.run, b.dataset.fix ?? "", (b.closest(".setup-row")?.querySelector("b")?.textContent ?? "").trim())
   else if (b?.hasAttribute("data-stop")) send({ type: "stop_setup_run" })
@@ -2308,39 +2604,15 @@ function renderAcStatus() {
   const error = acProblem() || acError
   $("sb-ac").innerHTML =
     `${icon(acBusy ? "loading" : on && error ? "warning" : "sparkle", acBusy ? "codicon-modifier-spin" : "")} ` +
-    `<span>${on ? `Autocomplete${model ? ` · ${esc(model)}` : ""}` : "Autocomplete off"}</span>`
-  $("sb-ac").style.opacity = on ? "" : "0.75"
+    `<span>Autocomplete</span><span class="keys">${on ? esc(model) || "On" : "Off"}</span>`
   $("ac-error").textContent = error
   $("ac-error").hidden = !error
-  const from = !api ? "Your agent (ACP)" : api.source === "apple" ? "Apple's model, on this Mac" : `An API (${api.kind === "anthropic" ? "Anthropic" : "OpenAI"}-compatible)`
-  $("start-ac").textContent = on ? `${from}${model ? ` · ${model}` : ""}` : "Off"
-}
-
-// The suggestion is drawn in the colored layer as a copy of the caret's line with the grey
-// text inserted. It covers that line until it is accepted or dismissed — and never more:
-// the added words can wrap past the line's own height, and uncovered they would hide the
-// lines below it, so what the writer selects there is not what they see.
-function placeGhost() {
-  hl.querySelector(".ghost-line")?.remove()
-  if (!ghost || mode !== "edit") return
-  const line = lineOf(ghost.pos)
-  const div = hl.children[line] as HTMLElement | undefined
-  if (!div) return
-  const text = lineText(line)
-  const col = ghost.pos - lineStarts[line]
-  const el = document.createElement("div")
-  el.className = "ghost-line"
-  el.style.top = `${div.offsetTop}px`
-  el.style.left = `${div.offsetLeft}px`
-  el.style.width = `${div.clientWidth}px`
-  el.style.maxHeight = `${div.offsetHeight}px`
-  el.innerHTML = highlightHTML(text.slice(0, col), lang) + `<span class="ghost-text">${esc(ghost.text)}</span>` + highlightHTML(text.slice(col), lang)
-  hl.append(el)
 }
 
 function clearGhost() {
+  if (!ghost) return
   ghost = null
-  hl.querySelector(".ghost-line")?.remove()
+  showGhost(null)
 }
 
 acToggle.onchange = () => {
@@ -2349,7 +2621,7 @@ acToggle.onchange = () => {
   else clearGhost()
   renderAcStatus()
 }
-$("sb-ac").onclick = $("start-ac-settings").onclick = () => openSettings("ac-settings")
+$("sb-ac").onclick = () => openSettings("ac-settings")
 
 let acTimer = 0
 let reqSeq = 0 // shared by autocomplete and inline, so errors reach the right place
@@ -2360,7 +2632,7 @@ function scheduleComplete() {
   const api = acApi()
   if (!acToggle.checked || !acReady()) return
   acTimer = window.setTimeout(() => {
-    if (ta.selectionStart !== ta.selectionEnd || mode !== "edit") return
+    if (ta.selectionStart !== ta.selectionEnd) return
     const pos = ta.selectionStart
     const doc = ta.value
     acWant = { req: ++reqSeq, pos, version: docVersion }
@@ -2383,7 +2655,7 @@ function showCompletion(req: number, text: string) {
   // ponytail: models often drop the leading space; this guess is wrong for mid-word completions.
   if (/[\p{L}\p{N}.,;:!?)]$/u.test(ta.value.slice(w.pos - 1, w.pos)) && /^[\p{L}\p{N}(]/u.test(text)) text = " " + text
   ghost = { pos: w.pos, text }
-  placeGhost()
+  showGhost(ghost)
 }
 
 // ---------- suggestions (mistakes underlined in red) ----------
@@ -2412,14 +2684,12 @@ type Mark = { from: number; to: number; para: string; fix: Fix }
 let marks: Mark[] = [] // the open file's, in order
 let ckWant: { req: number; paras: string[] } | null = null
 let ckTimer = 0
-// The underlines are a highlight (the browser's own) over the colored layer's text. An older
-// web view has none: then there are no suggestions, rather than no editor.
-const issues = typeof Highlight === "function" ? new Highlight() : null
-if (issues) CSS.highlights.set("issue", issues)
-else {
-  ckToggle.checked = false
-  ckToggle.disabled = true
-  ckToggle.parentElement!.title = "Suggestions need a newer system web view."
+// The underlines move with the text as it is typed; which ones there are is worked out in a pause.
+let issueTimer = 0
+function scheduleIssues() {
+  if (!ckToggle.checked && !marks.length) return
+  clearTimeout(issueTimer)
+  issueTimer = window.setTimeout(paintIssues, 120)
 }
 
 function scheduleCheck(wait = 1500) {
@@ -2431,7 +2701,7 @@ function scheduleCheck(wait = 1500) {
 // next few go when these come back. Nothing goes while the writer types.
 // ponytail: markup-only paragraphs (a preamble, code) are sent too; the instructions leave them be.
 function runCheck() {
-  if (ckWant || !ckToggle.checked || !ckReady() || !current || mode !== "edit") return
+  if (ckWant || !ckToggle.checked || !ckReady() || !current) return
   if (Date.now() - lastTyped < 1000) return scheduleCheck()
   const caret = ta.selectionStart
   const todo = paragraphs(ta.value).filter((p) => !checked.has(p.text) && /\p{L}/u.test(p.text))
@@ -2467,27 +2737,17 @@ function onChecked(req: number, reply: string) {
 // Underline the open file's fixes.
 // Math, code, comments, labels and strings are not prose: a fix there is the model touching
 // markup, which it was told not to.
-const NOT_PROSE = ".tk-comment, .tk-func, .tk-keyword, .tk-label, .tk-math, .tk-raw, .tk-string"
-const inCode = (pos: number) => !!nodeAt(pos)?.[0].parentElement?.closest(NOT_PROSE)
+const NOT_PROSE = /^(comment|func|keyword|label|math|raw|string)$/
 
 function paintIssues() {
   const found: Mark[] = []
-  issues?.clear()
-  if (ckToggle.checked && mode === "edit") {
+  if (ckToggle.checked) {
     for (const p of paragraphs(ta.value)) {
       for (const fix of checked.get(p.text) ?? []) found.push({ from: p.from + fix.at, to: p.from + fix.at + fix.len, para: p.text, fix })
     }
   }
-  // Its first and last characters: at an edge, nodeAt gives the text before it.
-  marks = found.filter((m) => !inCode(m.from + 1) && !inCode(m.to))
-  for (const m of marks) {
-    const [from, to] = [nodeAt(m.from), nodeAt(m.to)]
-    if (!from || !to) continue
-    const r = document.createRange()
-    r.setStart(...from)
-    r.setEnd(...to)
-    issues?.add(r)
-  }
+  marks = found.filter((m) => !NOT_PROSE.test(tokenAt(m.from + 1)) && !NOT_PROSE.test(tokenAt(m.to)))
+  showIssues(marks)
   renderCkStatus()
 }
 
@@ -2498,9 +2758,8 @@ function renderCkStatus() {
   const n = marks.length
   const html =
     `${icon(ckWant ? "loading" : on && error ? "warning" : "lightbulb", ckWant ? "codicon-modifier-spin" : "")} ` +
-    `<span>${on ? `${n} suggestion${n === 1 ? "" : "s"}` : "Suggestions off"}</span>`
+    `<span>Suggestions</span><span class="keys">${on ? `${n} found` : "Off"}</span>`
   if (html !== ckShown) $("sb-ck").innerHTML = ckShown = html // every keystroke: keep the spinner turning
-  $("sb-ck").style.opacity = on ? "" : "0.75"
   $("sb-ck").title = on && error ? `Suggestions: ${error}` : "Suggestions settings"
   $("ck-error").textContent = error
   $("ck-error").hidden = !error
@@ -2560,7 +2819,7 @@ card.onkeydown = (e) => {
 }
 ta.addEventListener("click", () => openCard(false))
 document.addEventListener("mousedown", (e) => {
-  if (cardMark && !card.contains(e.target as Node) && e.target !== ta) closeCard()
+  if (cardMark && !card.contains(e.target as Node) && !ta.contains(e.target as Node)) closeCard()
 })
 
 // ---------- edits: Cmd+K and the rewrite menu ask this model ----------
@@ -2569,7 +2828,7 @@ const { api: edApi, show: renderEdSource, problem: edProblem, label: edLabel } =
 
 function renderEdStatus() {
   const error = edProblem()
-  $("sb-ed").innerHTML = `${icon(error ? "warning" : "edit")} <span>Edits${edLabel() ? ` · ${esc(edLabel())}` : ""}</span>`
+  $("sb-ed").innerHTML = `${icon(error ? "warning" : "edit")} <span>Edits</span><span class="keys">${esc(edLabel())}</span>`
   $("sb-ed").title = error ? `Edits: ${error}` : "Edits settings: Cmd+K and the rewrite menu"
   $("ed-error").textContent = error
   $("ed-error").hidden = !error
@@ -2580,7 +2839,7 @@ $("sb-ed").onclick = () => openSettings("ed-settings")
 function edWhy() {
   if (edApi()) return edProblem()
   if (agentState === "starting") return "The agent is still starting. Try again in a moment."
-  return agentState === "none" ? "The agent is not running. Click it in the status bar to start it." : ""
+  return agentState === "none" ? "Your agent is not running. Click Agent at the top to see why." : ""
 }
 
 // ---------- the chat's model: with an API or Apple's, the chat only answers ----------
@@ -2628,7 +2887,7 @@ function scheduleMenu() {
 
 function placeMenu() {
   const [from, to] = [ta.selectionStart, ta.selectionEnd]
-  if (from === to || mode !== "edit" || !current || !rwCard.hidden || !box.hidden || !/\p{L}/u.test(ta.value.slice(from, to))) return false
+  if (from === to || !current || !rwCard.hidden || !box.hidden || !/\p{L}/u.test(ta.value.slice(from, to))) return false
   menu.hidden = false
   floatAt(menu, from, to)
   return true
@@ -2660,7 +2919,7 @@ menu.onkeydown = (e) => {
   ta.focus()
 }
 menu.addEventListener("focusout", (e) => {
-  if (!menu.contains(e.relatedTarget as Node) && e.relatedTarget !== ta) menu.hidden = true
+  if (!menu.contains(e.relatedTarget as Node) && !ta.contains(e.relatedTarget as Node)) menu.hidden = true
 })
 ta.addEventListener("blur", (e) => {
   if (!menu.contains(e.relatedTarget as Node)) menu.hidden = true
@@ -2741,23 +3000,7 @@ const box = $("inline-box")
 const inlineInput = $<HTMLTextAreaElement>("inline-input")
 let inlineWant: { req: number; from: number; to: number; selected: string } | null = null
 
-// Where a text offset is in the colored layer (it mirrors the text field): a text node and
-// the offset in it. None on an empty line.
-function nodeAt(pos: number): [Node, number] | null {
-  const line = lineOf(pos)
-  const div = hl.children[line]
-  if (!div) return null
-  let rest = pos - lineStarts[line]
-  const walk = document.createTreeWalker(div, NodeFilter.SHOW_TEXT)
-  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
-    const len = node.textContent!.length
-    if (rest <= len) return [node, rest]
-    rest -= len
-  }
-  return null
-}
-
-// ---------- find and replace: native textarea selection and undo, mirrored highlights ----------
+// ---------- find and replace ----------
 
 const findBox = $("find-box")
 const findQuery = $<HTMLInputElement>("find-query")
@@ -2766,14 +3009,6 @@ let findList: Match[] = []
 let findIndex = -1
 let findSource = ""
 let findTimer = 0
-let findPaintQueued = false
-const findMarks = typeof Highlight === "function" ? new Highlight() : null
-const findCurrent = typeof Highlight === "function" ? new Highlight() : null
-if (findMarks && findCurrent) {
-  CSS.highlights.set("find-match", findMarks)
-  CSS.highlights.set("find-current", findCurrent)
-}
-
 function findCount() {
   const n = findList.length
   $("find-count").textContent = !findQuery.value ? "" : n ? `${findIndex + 1} of ${n > 1000 ? "1000+" : n}` : "No results"
@@ -2791,7 +3026,7 @@ function refreshFind(selectMatch = false, at = ta.selectionStart) {
   if (findIndex < 0 && findList.length) findIndex = 0
   findCount()
   if (selectMatch) selectFind(findIndex)
-  queueFindPaint()
+  paintFind()
 }
 
 function scheduleFind(selectMatch = false) {
@@ -2800,54 +3035,11 @@ function scheduleFind(selectMatch = false) {
   findTimer = window.setTimeout(() => refreshFind(selectMatch), 150)
 }
 
-function queueFindPaint() {
-  if (findBox.hidden || findPaintQueued) return
-  findPaintQueued = true
-  requestAnimationFrame(() => { findPaintQueued = false; paintFind() })
-}
-
 function paintFind() {
-  // Keep the last result until the new match list is ready; typing never builds ranges.
-  if (findBox.hidden || findSource !== ta.value) return
-  const top = ta.scrollTop - ta.clientHeight / 2, bottom = ta.scrollTop + ta.clientHeight * 1.5
-  const firstVisible = (y: number) => {
-    let lo = 0, hi = hl.children.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      const line = hl.children[mid] as HTMLElement
-      if (line.offsetTop + line.offsetHeight < y) lo = mid + 1
-      else hi = mid
-    }
-    return lo
-  }
-  const from = lineStarts[firstVisible(top)] ?? findSource.length
-  const to = lineStarts[firstVisible(bottom) + 1] ?? findSource.length
-  findMarks?.clear()
-  findCurrent?.clear()
-  const addRange = (m: Match, target: Highlight | null) => {
-    if (!target) return
-    const start = nodeAt(m.from), end = nodeAt(m.to)
-    if (!start || !end) return
-    const r = document.createRange()
-    r.setStart(...start)
-    r.setEnd(...end)
-    target.add(r)
-  }
-  let lo = 0, hi = findList.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (findList[mid].to < from) lo = mid + 1
-    else hi = mid
-  }
-  let painted = 0
-  for (let i = lo; i < findList.length; i++) {
-    const m = findList[i]
-    if (m.from > to || painted >= 500) break
-    addRange(m, findMarks)
-    painted++
-  }
-  const active = findList[findIndex]
-  if (active && active.to >= from && active.from <= to) addRange(active, findCurrent)
+  // Near the page on screen: a search for "e" must not mark a whole book.
+  const { from, to } = view.viewport
+  const near = findBox.hidden ? [] : findList.map((m, i) => ({ ...m, now: i === findIndex })).filter((m) => m.to >= from - 4000 && m.from <= to + 4000)
+  showFound(near.slice(0, 500))
 }
 
 function selectFind(index: number) {
@@ -2855,19 +3047,15 @@ function selectFind(index: number) {
   if (!m) return
   findIndex = index
   ta.setSelectionRange(m.from, m.to)
-  const r = coordsAt(m.from), bounds = ta.getBoundingClientRect()
-  const top = bounds.top + findBox.offsetHeight + 12, bottom = bounds.bottom - 24
-  if (r.top < top || r.bottom > bottom) ta.scrollTop += r.top - (top + bottom) / 2
-  hl.scrollTop = ta.scrollTop
+  reveal(m.from, true)
   findCount()
-  queueFindPaint()
+  paintFind()
 }
 
 function openFind(replace = false) {
   if (!current) return
   clearTimeout(menuTimer)
   menu.hidden = true
-  if (mode === "review") setMode("edit")
   const selected = ta.value.slice(ta.selectionStart, ta.selectionEnd)
   if (selected && selected.length <= 200 && !/[\r\n]/.test(selected)) findQuery.value = selected
   findBox.hidden = false
@@ -2883,8 +3071,7 @@ function closeFind(focus = true) {
   findBox.hidden = true
   findList = []
   findIndex = -1
-  findMarks?.clear()
-  findCurrent?.clear()
+  showFound([])
   if (focus && current) ta.focus({ preventScroll: true })
 }
 
@@ -2905,7 +3092,6 @@ function replaceFind(all: boolean) {
   const match = findList[findIndex]
   if (!match) return
   const change = all ? replacementEdit(ta.value, findList, findReplacement.value)! : { ...match, insert: findReplacement.value }
-  // Keep replacement in the textarea's native undo history, without changing the review baseline.
   findQuery.focus({ preventScroll: true })
   edit(change.from, change.to, change.insert)
   refreshFind(false, all ? change.from : change.from + change.insert.length)
@@ -2913,7 +3099,6 @@ function replaceFind(all: boolean) {
   ta.focus({ preventScroll: true })
 }
 
-$("open-find").onclick = () => openFind()
 findQuery.oninput = () => scheduleFind(true)
 for (const id of ["find-case", "find-word"]) $(id).onclick = () => {
   $(id).setAttribute("aria-pressed", String($(id).getAttribute("aria-pressed") !== "true"))
@@ -2940,18 +3125,6 @@ document.addEventListener("keydown", (e) => {
   e.stopPropagation()
 }, true)
 
-// Screen position of a text offset, measured on the colored layer.
-function coordsAt(pos: number): DOMRect {
-  const at = nodeAt(pos)
-  if (at) {
-    const r = document.createRange()
-    r.setStart(...at)
-    r.collapse(true)
-    const rect = r.getClientRects()[0] ?? r.getBoundingClientRect()
-    if (rect.height) return rect
-  }
-  return hl.children[lineOf(pos)].getBoundingClientRect()
-}
 
 // Put a floating box under the text from..to, or over it when there is no room below.
 function floatAt(el: HTMLElement, from: number, to: number) {
@@ -2994,11 +3167,10 @@ async function addFromDoi(n: Nowhere) {
 }
 
 function openInline(kind: "edit" | "cite" = "edit", forKey: Nowhere | null = null) {
-  if (!current || mode !== "edit") return
+  if (!current) return
   inlineKind = kind
   citeFor = forKey
   citeSwap = null
-  render() // make sure the colored layer matches before measuring
   const empty = ta.selectionStart === ta.selectionEnd
   const at = coordsAt(ta.selectionStart)
   const below = at.bottom + 110 < innerHeight
@@ -3071,14 +3243,12 @@ function applyInline(req: number, text: string) {
   }
   text = keepSpaces(w.selected, text)
   // The edit becomes a change to review, like any agent change.
-  if (baseline == null) baseline = ta.value
   box.hidden = true
   inlineWant = null
-  edit(w.from, w.to, text)
-  render()
-  focusChunk = Math.max(0, chunks.findIndex((c) => c.toB >= w.from))
-  setMode("review")
-  goToChunk(0)
+  editText(w.from, w.to, text, true, baseOf(view.state) ? {} : { effects: setBase.of({ base: doc() }) })
+  ta.setSelectionRange(w.from, w.from)
+  reveal(w.from, true)
+  ta.focus()
 }
 
 // Opens the bib on the entry line for the key (the top when the key is not found). In another file the entry is
@@ -3195,13 +3365,21 @@ let previewKind = "" // live (tinymist, Quarto), markdown, pdf, docx or html
 // The preview shows the document as a PDF, as Word shows it or as a web page: what the export
 // of that format makes. Each language keeps its own choice; Typst and LaTeX start as PDF,
 // Quarto and Markdown as a web page.
-const PREVIEW_AS: Record<string, string> = { pdf: "PDF", docx: "Word (.docx)", html: "web page (.html)" }
 const previewAs = (l: Lang) => store.get(`preview.${l}`) ?? (l === "quarto" || l === "markdown" ? "html" : "pdf")
-const requestPreview = (path: string) => send({ type: "preview", path, to: previewAs(langOf(path)) })
+const requestPreview = (path: string) => {
+  previewNeeds()
+  send({ type: "preview", path, to: previewAs(langOf(path)) })
+}
+const EMPTY_PREVIEW = $("preview-empty").querySelector("p")!.textContent!
+/** What the empty preview says: the tool it needs, or what would show here. */
+function previewNeeds(tool = "") {
+  $("preview-empty").querySelector("p")!.textContent = tool ? `This preview needs ${tool}, which is not on this computer. Check Setup shows how to get it. You can write without it.` : EMPTY_PREVIEW
+  $("preview-setup").hidden = !tool
+}
+$("preview-setup").onclick = () => send({ type: "check_setup" })
 function renderPreviewAs() {
   const as = previewAs(langOf(previewing ?? current ?? ""))
   for (const b of document.querySelectorAll<HTMLElement>("[data-as]")) b.setAttribute("aria-pressed", String(b.dataset.as === as))
-  $("export-preview").title = `Export as ${PREVIEW_AS[as]}`
 }
 for (const b of document.querySelectorAll<HTMLElement>("[data-as]")) {
   b.onclick = () => {
@@ -3212,17 +3390,7 @@ for (const b of document.querySelectorAll<HTMLElement>("[data-as]")) {
     if (previewing) requestPreview(previewing)
   }
 }
-// The document in the format the preview shows, made again by the export.
-$("export-preview").onclick = () => exportAs(previewAs(langOf(previewing ?? current ?? "")))
 renderPreviewAs()
-// ---------- quick input: files and existing commands, with the keyboard kept in one place ----------
-
-const palette = $<HTMLDialogElement>("quick-input")
-const paletteQuery = $<HTMLInputElement>("quick-query")
-const paletteList = $("quick-list")
-type QuickItem = { id: string; label: string; dir?: string; indent?: number; score?: number; here?: boolean; detail?: string; keys?: string; positions?: number[]; run: () => void }
-let quickItems: QuickItem[] = []
-let quickIndex = 0
 // ---------- search in the project ----------
 
 type SearchHit = { path: string; line: number; col: number; len: number; before: string; hit: string; after: string }
@@ -3251,11 +3419,8 @@ function openSearch() {
   if (!root) return
   setPanel("sidebar", true)
   sidebar.classList.add("searching")
-  $("pane-name").textContent = "Search"
-  $("act-explorer").classList.remove("active")
-  $("act-search").classList.add("active")
   const picked = ta.value.slice(ta.selectionStart, ta.selectionEnd)
-  if (picked && !picked.includes("\n") && document.activeElement === ta) searchQuery.value = picked
+  if (picked && !picked.includes("\n") && ta.focused) searchQuery.value = picked
   searchQuery.focus()
   searchQuery.select()
   runSearch()
@@ -3380,289 +3545,11 @@ $("search-results").onclick = (e) => {
   if (row) { selectHit(Number(row.dataset.i)); openHit() }
 }
 
-let quickOpener: HTMLElement | null = null
-let quickOpenerPath: string | undefined
-const mac = /Mac/i.test(navigator.platform)
-const kc = (id: string) => { const s = shortcutFor(id); return s ? keyText(s, mac) : keysForCommand(id, mac) ?? "" }
-
-function recentFiles(): string[] {
-  try {
-    const list: unknown = JSON.parse(store.get(`file-recent.${root}`) ?? "[]")
-    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : []
-  } catch { return [] }
-}
-function rememberFile(path: string) {
-  if (root) store.set(`file-recent.${root}`, JSON.stringify([path, ...recentFiles().filter((p) => p !== path)].slice(0, 30)))
-}
-
-function quickCommands(): QuickItem[] {
-  const click = (id: string) => () => $(id).click()
-  const commands: QuickItem[] = [
-    { id: "shortcuts", label: "Keyboard shortcuts", keys: kc("shortcuts"), run: openShortcuts },
-    { id: "open-project", label: "Open project…", run: click("open-folder") },
-    { id: "new-project", label: "New project…", run: click("new-project") },
-    { id: "sidebar", label: "Toggle explorer", keys: kc("sidebar"), run: click("toggle-sidebar") },
-    { id: "focus", label: "Toggle focus mode", keys: kc("focus"), run: toggleFocus },
-    { id: "chat", label: "Toggle chat", keys: kc("chat"), run: () => { if (isOpen("chat")) setPanel("chat", false); else openChat() } },
-    { id: "setup", label: "Check Setup…", run: () => send({ type: "check_setup" }) },
-    { id: "autocomplete", label: "Turn autocomplete " + (acToggle.checked ? "off" : "on"), run: () => acToggle.click() },
-    { id: "ac-settings", label: "Autocomplete settings…", run: click("sb-ac") },
-    { id: "ck-settings", label: "Suggestions settings…", run: click("sb-ck") },
-    { id: "ed-settings", label: "Edits settings…", run: click("sb-ed") },
-    { id: "ch-settings", label: "Chat settings…", run: click("chat-source") },
-    { id: "autosave", label: "Turn auto save " + (autosave ? "off" : "on"), run: click("sb-autosave") },
-    { id: "zoom-in", label: "Zoom in", keys: kc("zoom-in"), run: () => setZoom(zoom + 0.1) },
-    { id: "zoom-out", label: "Zoom out", keys: kc("zoom-out"), run: () => setZoom(zoom - 0.1) },
-    { id: "zoom-reset", label: "Reset zoom", keys: kc("zoom-reset"), run: () => setZoom(1) },
-    { id: "theme-system", label: "Color theme: Follow system", run: () => { store.del("theme"); applyTheme() } },
-    ...THEMES.flatMap((t) => t === "-" ? [] : [{ id: "theme-" + t[0], label: "Color theme: " + t[1], run: () => { store.set("theme", t[0]); applyTheme() } }]),
-  ]
-  if (root) commands.push(
-    { id: "search", label: "Search in project…", keys: kc("search"), run: openSearch },
-    { id: "preview", label: "Toggle preview", keys: kc("preview"), run: click("toggle-preview") },
-    { id: "new-file", label: "New file…", run: click("new-file") },
-    { id: "new-folder", label: "New folder…", run: click("new-folder") },
-  )
-  if (selected && [...files, ...dirs].includes(selected)) {
-    const path = selected
-    commands.push({ id: "move", label: `Move ${baseName(path)} to a folder…`, run: () => openPalette(MOVE, path) })
-  }
-  if (current) commands.push(
-    { id: "goal", label: "Set writing goal…", run: () => { goalAsk = true; openPalette() } },
-    { id: "back", label: "Go back", keys: kc("back"), run: () => goPlace("back") },
-    { id: "forward", label: "Go forward", keys: kc("forward"), run: () => goPlace("forward") },
-    { id: "find", label: "Find in file", keys: kc("find"), run: click("open-find") },
-    { id: "save", label: "Save file", keys: kc("save"), run: () => flushSave(true) },
-    { id: "history", label: "File history…", run: () => openHistory() },
-  )
-  if (current && syntax()) commands.push({ id: "word-counts", label: showCounts() ? "Hide word counts in Outline" : "Show word counts in Outline", run: toggleCounts })
-  if (current && syntax()) commands.push({ id: "sections", label: "Go to section…", keys: kc("sections"), run: () => openPalette("@") })
-  if (root) commands.push({ id: "labels", label: "Go to label…", run: () => openPalette("#") })
-  if (root && labels.length) commands.push({ id: "rename-label", label: "Rename label…", keys: kc("rename-label"), run: () => { if (!renameLabelAtCaret()) { renamePick = true; openPalette("#") } } })
-  if (current && syntax()) commands.push({ id: "export", label: "Export document…", run: click("export") })
-  if (previewing && files.includes(previewing)) for (const [as, label] of Object.entries(PREVIEW_AS)) commands.push({
-    id: "preview-" + as, label: "Preview as " + label,
-    run: () => { setPanel("preview", true); document.querySelector<HTMLElement>('[data-as="' + as + '"]')!.click() },
-  })
-  if (compileDiagnostics[0]?.path && files.includes(compileDiagnostics[0].path)) commands.push({ id: "first-error", label: "Go to first error", run: () => jumpToDiagnostic() })
-  if (root) commands.push( // last, so "Go to" still lists sections and labels first
-    { id: "problems", label: "Show problems", run: openProblems },
-    { id: "next-problem", label: "Go to next problem", keys: kc("next-problem"), run: () => stepProblems(1) },
-    { id: "prev-problem", label: "Go to previous problem", keys: kc("prev-problem"), run: () => stepProblems(-1) },
-  )
-  return commands
-}
-
-function markedText(text: string, positions: number[], offset = 0) {
-  const matched = new Set(positions)
-  let at = offset
-  return Array.from(text, (c) => { const mark = matched.has(at); at += c.length; return mark ? "<mark>" + esc(c) + "</mark>" : esc(c) }).join("")
-}
-
-type QuickKind = "files" | "commands" | "sections" | "labels" | "goal" | "folders"
-let quickKind: QuickKind = "files"
-let moveAsk: string | null = null // the list picks the folder this path moves into
-const MOVE = ""
-let goalAsk = false // the list asks for a word goal instead of listing files
-let renamePick = false // the "#" list picks the label to rename instead of going to it
-const QUICK = {
-  files: { title: "Open a file", aria: "Search project files", noun: "file", icon: (id: string) => fileIcon(id) },
-  commands: { title: "Run a command", aria: "Search commands", noun: "command", icon: () => icon("chevron-right") },
-  sections: { title: "Go to a section", aria: "Search sections of this file", noun: "section", icon: () => icon("list-tree") },
-  folders: { title: "Move to a folder", aria: "Search folders", noun: "folder", icon: () => icon("folder") },
-  goal: { title: "Set a writing goal", aria: "Words to write in this file", noun: "goal", icon: () => icon("target") },
-  labels: { title: "Go to a label", aria: "Search labels in the project", noun: "label", icon: () => icon("tag") },
-}
-const QUICK_EMPTY: Record<QuickKind, () => string> = {
-  files: () => !root ? "Open a project to find its files. Type > for commands." : "No matching files. Try a file name or folder name.",
-  commands: () => "No matching commands. Try a different word.",
-  sections: () => !current || !syntax() ? "Open a Typst, LaTeX or Markdown file to see its sections." : "No matching sections. Try a word from the heading.",
-  folders: () => "No other folder to move it to. Create a folder first, or try another name.",
-  goal: () => paletteQuery.value.trim() ? `Type a whole number from 1 to ${MAX_GOAL.toLocaleString()}, for example 500.` : "Type how many words you want to add to this file, for example 500.",
-  labels: () => !root ? "Open a project to see its labels." : labels.length ? "No matching labels. Try a different word." : "No labels in this project yet. " + LABEL_HINT[lang],
-}
-
-// The text up to the first character picks the list: > commands, @ sections of this file,
-// # labels of the project, anything else files.
-function quickMode(raw: string): [QuickKind, string] {
-  if (goalAsk) return ["goal", raw]
-  if (moveAsk !== null) return ["folders", raw]
-  const q = raw.trimStart()
-  const kind = ({ ">": "commands", "@": "sections", "#": "labels" } as Record<string, QuickKind>)[q[0]] ?? "files"
-  return [kind, kind === "files" ? raw : q.slice(1).trimStart()]
-}
-
-function renderPalette() {
-  if (!palette.open) return
-  const [kind, query] = quickMode(paletteQuery.value)
-  quickKind = kind
-  const q = QUICK[kind]
-  $("quick-title").textContent = kind === "labels" && renamePick ? "Rename a label" : q.title
-  paletteQuery.setAttribute("aria-label", q.aria)
-  if (kind === "goal") {
-    const n = parseGoal(query)
-    quickItems = n ? [{ id: "goal-" + n, label: `Add ${n.toLocaleString()} words to this file`, run: () => setGoal(n) }] : []
-  } else if (kind === "folders") {
-    const from = moveAsk!
-    quickItems = ["", ...dirs].filter((d) => canMoveTo(from, d)).flatMap((d) => {
-      const label = d || "Top level of the project"
-      const match = fuzzyMatch(label, query)
-      return match ? [{ id: "folder-" + d, label, positions: match.positions, score: match.score, run: () => moveInto(from, d) }] : []
-    })
-  } else if (kind === "commands") quickItems = quickCommands().flatMap((c) => {
-    const match = fuzzyMatch(c.label, query)
-    return match ? [{ ...c, ...match }] : []
-  }).sort((a, b) => b.score - a.score)
-  else if (kind === "sections") {
-    const heads = current && syntax() ? outline(ta.value, lang, syntax()!.headingOf) : []
-    const caret = lineOf(ta.selectionStart)
-    const here = heads.filter((h) => h.line <= caret).length - 1
-    const items = heads.flatMap((h, i) => {
-      const title = headingTitle(lang, h.title)
-      const match = fuzzyMatch(title, query)
-      return match ? [{ id: "section-" + h.line, label: title, indent: h.level - 1, detail: i === here ? "Current" : "Line " + (h.line + 1), score: match.score, positions: match.positions, run: () => goTo(current!, h.line, 0), here: i === here }] : []
-    })
-    quickItems = query.trim() ? items.sort((a, b) => b.score - a.score) : items // document order when nothing is typed
-    if (!query.trim() && quickIndex === 0) quickIndex = Math.max(0, items.findIndex((i) => i.here))
-  } else if (kind === "labels") {
-    const broken = renamePick ? [] : nowhere.flatMap((n) => {
-      const match = fuzzyMatch(n.key, query)
-      return match ? [{ id: "missing-" + n.path + ":" + n.line + ":" + n.col, label: n.key, dir: n.path, detail: "points nowhere", score: match.score, positions: match.positions, run: () => goTo(n.path, n.line, n.col) }] : []
-    })
-    const pick = renamePick
-    quickItems = labels.flatMap((l) => {
-      const match = fuzzyMatch(l.name, query)
-      return match ? [{ id: "label-" + l.path + ":" + l.line + ":" + l.name, label: l.name, dir: l.path, detail: l.refs ? `${l.refs} use${l.refs > 1 ? "s" : ""}` : "unused", score: match.score, positions: match.positions, run: () => pick ? startLabelRename(l.name, l.path) : goTo(l.path, l.line, l.col) }] : []
-    })
-    if (query.trim()) {
-      quickItems.push(...broken)
-      quickItems.sort((a, b) => b.score! - a.score!)
-    } else quickItems.unshift(...broken) // broken keys first when nothing is typed
-  } else {
-    const recent = recentFiles()
-    const folder = root
-    quickItems = rankFiles(files, query, recent).map((m) => ({
-      id: m.path, label: m.path, positions: m.positions,
-      detail: m.path === current ? "Open" : recent.includes(m.path) ? "Recent" : "",
-      run: async () => {
-        if (m.path === current) { if (mode === "edit") ta.focus(); return }
-        if (root !== folder || !files.includes(m.path)) return
-        ta.focus({ preventScroll: true })
-        leaveThen({ type: "open_file", path: m.path })
-      },
-    }))
-  }
-  quickIndex = Math.min(quickIndex, Math.max(0, quickItems.length - 1))
-  paletteList.innerHTML = quickItems.map((item, i) => {
-    const isFile = kind === "files"
-    const start = isFile ? item.label.lastIndexOf("/") + 1 : 0
-    const name = markedText(item.label.slice(start), item.positions ?? [], start)
-    const directory = isFile ? (start ? markedText(item.label.slice(0, start - 1), item.positions ?? []) : "") : esc(item.dir ?? "")
-    return '<div id="quick-option-' + i + '" role="option" aria-selected="' + (i === quickIndex) + '" data-index="' + i + '" class="quick-row" title="' + esc(item.dir ? item.label + " in " + item.dir : item.label) + '"' +
-      (item.indent ? ' style="padding-left:' + (8 + item.indent * 14) + 'px"' : "") + '>' +
-      q.icon(item.id) + '<span class="quick-name">' + name + '</span>' +
-      (directory ? '<span class="quick-path">' + directory + '</span>' : "") + '<span class="quick-detail">' + esc(item.keys ?? item.detail ?? "") + '</span></div>'
-  }).join("")
-  $("quick-empty").hidden = !!quickItems.length
-  $("quick-empty").textContent = QUICK_EMPTY[kind]()
-  $("quick-count").textContent = `${quickItems.length} ${q.noun}${quickItems.length === 1 ? "" : "s"}`
-  selectQuickItem(quickIndex)
-}
-
-function selectQuickItem(index: number) {
-  quickIndex = index
-  for (const row of paletteList.children) row.setAttribute("aria-selected", String(Number((row as HTMLElement).dataset.index) === index))
-  const active = paletteList.children[index] as HTMLElement | undefined
-  if (active) {
-    paletteQuery.setAttribute("aria-activedescendant", active.id)
-    active.scrollIntoView({ block: "nearest" })
-  } else paletteQuery.removeAttribute("aria-activedescendant")
-}
-
-function placePalette() {
-  if (!palette.open) return
-  const editor = $("editor-group").getBoundingClientRect()
-  const width = Math.min(560, innerWidth - 16, editor.width > 320 ? editor.width - 24 : innerWidth - 16)
-  const centre = editor.width > 320 ? editor.left + editor.width / 2 : innerWidth / 2
-  palette.style.width = width + "px"
-  palette.style.left = Math.max(8, Math.min(centre - width / 2, innerWidth - width - 8)) + "px"
-  palette.style.top = $("titlebar").getBoundingClientRect().bottom + 8 + "px"
-  placePreview()
-}
-
-function openPalette(prefix = "", moving: string | null = null) {
-  moveAsk = moving
-  if (document.querySelector("dialog[open]") && !palette.open) return
-  if (!palette.open) {
-    quickOpener = document.activeElement as HTMLElement | null
-    quickOpenerPath = quickOpener?.dataset.path
-    clearTimeout(menuTimer)
-    menu.hidden = true
-    hideMenu()
-    $("diagnostic-card").hidden = true
-    palette.showModal()
-  }
-  paletteQuery.value = prefix
-  quickIndex = 0
-  renderPalette()
-  placePalette()
-  paletteQuery.focus()
-}
-
-function closePalette(restore = true) {
-  if (!palette.open) return
-  renamePick = false // the list's rows already know whether they rename
-  goalAsk = false
-  moveAsk = null
-  palette.close()
-  if (restore) {
-    const opener = quickOpener?.isConnected ? quickOpener : [...$("tree").querySelectorAll<HTMLElement>("[data-path]")].find((el) => el.dataset.path === quickOpenerPath)
-    const target = opener ?? ta
-    target.focus({ preventScroll: true })
-  }
-  placePreview()
-}
-function runQuickItem(index = quickIndex) {
-  const item = quickItems[index]
-  if (!item) return
-  const commands = quickKind === "commands"
-  closePalette()
-  // Recheck availability: a file or build result may have changed while the list was open.
-  if (commands) quickCommands().find((c) => c.id === item.id)?.run()
-  else item.run()
-}
-paletteQuery.oninput = () => { quickIndex = 0; renderPalette() }
-palette.addEventListener("cancel", (e) => { e.preventDefault(); closePalette() })
-palette.addEventListener("click", (e) => {
-  const r = palette.getBoundingClientRect()
-  if (e.target === palette && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) closePalette()
-})
-paletteList.onmousedown = (e) => e.preventDefault()
-paletteList.onclick = (e) => {
-  const row = (e.target as HTMLElement).closest<HTMLElement>("[data-index]")
-  if (row) runQuickItem(Number(row.dataset.index))
-}
-$("quick-close").onclick = () => closePalette()
-$("open-quick").onclick = () => openPalette()
-palette.addEventListener("keydown", (e) => {
-  if (e.isComposing) return
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") openPalette(e.shiftKey ? ">" : "")
-  else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") openPalette("@")
-  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    if (quickItems.length) selectQuickItem((quickIndex + (e.key === "ArrowDown" ? 1 : -1) + quickItems.length) % quickItems.length)
-  } else if (e.key === "Enter" && e.target === paletteQuery) runQuickItem()
-  else if (e.key === "Tab") (document.activeElement === paletteQuery ? $("quick-close") : paletteQuery).focus()
-  else return
-  e.preventDefault()
-  e.stopPropagation()
-})
-new ResizeObserver(placePalette).observe($("editor-group"))
-addEventListener("resize", placePalette)
-addEventListener("blur", () => closePalette(false))
-
 // ---------- the preview's own web view (preview.ts): a long document drawing there never holds up typing here ----------
 
 const toPreview = (msg: object) => tauri.event.emit("to-preview", msg)
+let lastBuild: object | null = null // what the viewer was told of the last build: said again to a viewer that loaded after it
+const buildToPreview = (msg: object) => toPreview((lastBuild = msg))
 let previewUrl = ""
 function showPreview(url: string) {
   if (url === previewUrl) return
@@ -3826,15 +3713,10 @@ $("history-restore").onclick = restoreVersion
 $("history-close").onclick = closeHistory
 hist.addEventListener("cancel", (e) => { e.preventDefault(); closeHistory() })
 $("welcome-keys").onclick = openShortcuts
-$("shortcuts").innerHTML = HINTS.map((id) => {
-  const s = shortcutFor(id)!
-  return `<dt>${esc(s.action)}</dt><dd>${capsHtml(s)}</dd>`
-}).join("")
-
 
 // The web view sits over #preview. A native view covers whatever the page floats over it, so
 // it steps aside while a dialog or menu would sit under it, and notices go to its left.
-const floating = ["quick-input", "keys-sheet", "history-sheet", "ask", "new-project-ask", "setup", "ac-settings", "ck-settings", "ed-settings", "ch-settings", "inline-box", "fix-card", "diagnostic-card", "rewrite-menu", "rewrite-card", "ref-list", "ctx-menu", "problems", "toasts", "sidebar", "chat"].map((id) => $(id))
+const floating = ["keys-sheet", "history-sheet", "ask", "new-project-ask", "setup", "ac-settings", "ck-settings", "ed-settings", "ch-settings", "voices-ask", "inline-box", "fix-card", "diagnostic-card", "rewrite-menu", "rewrite-card", "ref-list", "ctx-menu", "problems", "options", "palette", "slash", "toasts", "sidebar", "chat"].map((id) => $(id))
 let placing = 0
 let placed = "" // the place last sent
 let bgSent = "" // the theme's preview background last sent: the web view shows it while a preview loads
@@ -3860,32 +3742,44 @@ new ResizeObserver(placePreview).observe($("preview"))
 addEventListener("resize", placePreview)
 const watched = { attributes: true, attributeFilter: ["open", "hidden", "class", "style", "data-theme", "data-url"], childList: true }
 for (const el of [document.documentElement, app, $("preview"), ...floating]) new MutationObserver(placePreview).observe(el, watched)
-tauri.event.listen("from-preview", ({ payload }: { payload: string }) => {
-  if (payload === "ready") return sendMarkdown()
+tauri.event.listen("from-preview", ({ payload }: { payload: string | { jump: number } }) => {
+  if (payload === "ready") return previewKind === "markdown" ? sendMarkdown() : lastBuild ? void toPreview(lastBuild) : undefined
+  if (payload === "drawn") {
+    send({ type: "preview_drawn" })
+    followed = "" // the preview was loading when the caret moved here
+    return followCaret()
+  }
+  if (typeof payload === "object") {
+    if (current !== previewing) return
+    ta.focus()
+    ta.setSelectionRange(payload.jump, payload.jump)
+    return reveal(payload.jump, true)
+  }
   // The web view (re)started: it knows nothing yet.
   toPreview({ src: previewUrl })
   placed = bgSent = ""
   placePreview()
 })
-let markdownTimer = 0
-function sendMarkdown() {
-  clearTimeout(markdownTimer)
-  markdownTimer = window.setTimeout(() => {
-    if (previewKind === "markdown" && current && current === previewing) toPreview({ markdown: ta.value, dir: parentOf(current) })
-  }, 150)
+// The Markdown preview gets each change as it is typed, and draws only that paragraph again.
+// Without a change (a file opens, the viewer starts or lost its place) it gets the whole text.
+function sendMarkdown(changes?: ChangeSet) {
+  if (previewKind !== "markdown" || !current || current !== previewing) return
+  if (!changes) return void toPreview({ markdown: ta.value, dir: parentOf(current), caret: ta.selectionStart, night: night() })
+  const edits: [number, number, string][] = []
+  changes.iterChanges((from, to, _f, _t, insert) => edits.push([from, to, insert.toString()]))
+  toPreview({ edits, length: doc().length, caret: ta.selectionStart })
 }
 // The live Typst preview shows the text as typed: it need not wait for auto save to write it.
 // It goes at once, as in VS Code; tinymist takes the keys that come while it compiles together.
-let typedSent = "" // path and text last sent
+let typedSent: { path: string; doc: Text; main: string; generation: number } | null = null // last sent
 function sendTyped() {
   if (!previewing || !["typst", "latex"].includes(langOf(previewing)) || !current) return
-  const key = `${previewing}\n${current}\n${diagnosticGeneration}\n${ta.value}`
-  if (key === typedSent) return
-  typedSent = key
+  if (typedSent && typedSent.path === current && typedSent.doc === doc() && typedSent.main === previewing && typedSent.generation === diagnosticGeneration) return
+  typedSent = { path: current, doc: doc(), main: previewing, generation: diagnosticGeneration }
   send({ type: "typed", path: current, content: ta.value, main: previewing, generation: diagnosticGeneration })
 }
 
-// ---------- compile errors: the same colored layer as suggestions, never the text field ----------
+// ---------- compile errors: underlined in the text ----------
 
 let diagnosticGeneration = 0
 let compileMain: string | null = null
@@ -3893,8 +3787,6 @@ let compileDiagnostics: Diagnostic[] = []
 let compileLog = ""
 let compileTool = "" // the message of a build that could not run because a program is missing
 const compiledMains = new Set<string>() // previews that have shown a good version since this folder opened
-const compileMarks = typeof Highlight === "function" ? new Highlight() : null
-if (compileMarks) CSS.highlights.set("compile-error", compileMarks)
 
 function invalidateDiagnostics() {
   diagnosticGeneration++ // immediately, before the next render sends the new text
@@ -3944,9 +3836,10 @@ function renderDiagnostics(pending = false) {
   renderProblems()
   $("compile-banner").hidden = !first && !compileTool
   $("compile-setup").hidden = !compileTool
+  $("compile-banner").classList.toggle("needs", !!compileTool) // a missing tool is not a mistake in the text
   $("compile-note").textContent = compileMain && compiledMains.has(compileMain)
     ? "The preview shows the last version that compiled."
-    : "Nothing has compiled yet, so there is no preview."
+    : compileTool ? "You can write without it." : "Nothing has compiled yet, so there is no preview."
   if (first || compileTool) {
     const jump = $("compile-jump") as HTMLButtonElement
     jump.textContent = compileTool ? compileTool : first.path
@@ -4052,35 +3945,24 @@ function stepProblems(dir: 1 | -1) {
 }
 
 function paintDiagnostics() {
-  compileMarks?.clear()
-  for (const line of hl.querySelectorAll(".compile-error-line")) line.classList.remove("compile-error-line")
-  for (const d of compileDiagnostics.filter((d) => d.path === current).slice(0, 20)) {
-    const offsets = diagnosticRange(ta.value, d)
-    if (!offsets) continue
-    hl.children[d.line]?.classList.add("compile-error-line")
-    const from = nodeAt(offsets.from), to = nodeAt(offsets.to)
-    if (!from || !to) continue
-    const range = document.createRange()
-    range.setStart(...from)
-    range.setEnd(...to)
-    compileMarks?.add(range)
-  }
+  const own = compileDiagnostics.filter((d) => d.path === current).slice(0, 20)
+  showWrong(own.length ? own.flatMap((d) => diagnosticRange(ta.value, d) ?? []) : [])
   showDiagnosticAtCaret()
 }
 
 function showDiagnosticAtCaret() {
   const card = $("diagnostic-card")
-  const d = document.activeElement === ta && mode === "edit" && compileDiagnostics.find((d) => d.path === current && d.line === lineOf(ta.selectionStart))
+  const d = ta.focused && compileDiagnostics.find((d) => d.path === current && d.line === lineOf(ta.selectionStart))
   card.hidden = !d
   if (!d) {
-    ta.removeAttribute("aria-describedby")
+    view.contentDOM.removeAttribute("aria-describedby")
     return
   }
   const fix = errorFix(d)
   const html = `<strong>${esc(d.message)}</strong>${(fix ? [] : d.hints).map((h) => `<p>${esc(h)}</p>`).join("")}` +
     (fix ? `<button type="button" class="btn secondary sm errfix" title="Alt+Enter">${esc(fix.label)}</button>` : "")
   if (card.innerHTML !== html) card.innerHTML = html
-  ta.setAttribute("aria-describedby", "diagnostic-card")
+  view.contentDOM.setAttribute("aria-describedby", "diagnostic-card")
   floatAt(card, ta.selectionStart, ta.selectionStart)
 }
 ta.addEventListener("blur", () => { $("diagnostic-card").hidden = true })
@@ -4092,16 +3974,13 @@ $("diagnostic-card").addEventListener("click", (e) => {
   const fix = d && errorFix(d)
   if (fix) applyErrorFix(fix)
 })
-ta.addEventListener("keydown", (e) => {
-  if (e.key !== "Enter" || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing || mode !== "edit") return
+/** Alt+Enter: the fix for the error on this line. */
+function fixHere(): boolean {
   const d = compileDiagnostics.find((d) => d.path === current && d.line === lineOf(ta.selectionStart))
   const fix = d && errorFix(d)
-  if (!fix) return
-  e.preventDefault()
-  applyErrorFix(fix)
-})
-ta.addEventListener("keydown", (e) => { if (e.key === "Escape") $("diagnostic-card").hidden = true })
-ta.addEventListener("keydown", (e) => { if (e.key === "F2" && !e.isComposing && renameLabelAtCaret()) e.preventDefault() })
+  if (fix) applyErrorFix(fix)
+  return !!fix
+}
 
 // ---------- preview sync: a click in the preview shows that text; the preview follows the caret ----------
 
@@ -4115,7 +3994,7 @@ let trail = newTrail()
 type Spot = { line: number; col: number; top: number } // top: the first line in view
 const here = (): Place => {
   const line = lineOf(ta.selectionStart)
-  return { path: current!, line, col: ta.selectionStart - lineStarts[line] }
+  return { path: current!, line, col: ta.selectionStart - lineStart(line) }
 }
 const posKey = () => `pos.${root}`
 function loadPos(): Record<string, Spot> {
@@ -4129,19 +4008,10 @@ function savePosAll(all: Record<string, Spot>) {
   for (const k of keys.slice(0, Math.max(0, keys.length - 30))) delete all[k]
   store.set(posKey(), JSON.stringify(all))
 }
-function topLine() {
-  let lo = 0
-  let hi = hl.children.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if ((hl.children[mid] as HTMLElement).offsetTop <= ta.scrollTop) lo = mid
-    else hi = mid - 1
-  }
-  return lo
-}
+const topLine = () => doc().lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number - 1
 // The 30 most recent files are kept. Called when the caret settles and when the file is left. Most recent last.
 function savePos() {
-  if (!root || !current || mode !== "edit" || !files.includes(current)) return
+  if (!root || !current || !files.includes(current)) return
   const all = loadPos()
   delete all[current]
   all[current] = { ...here(), top: topLine() }
@@ -4149,19 +4019,14 @@ function savePos() {
 }
 let posTimer = 0
 const settle = () => { clearTimeout(posTimer); posTimer = window.setTimeout(savePos, 400) }
-document.addEventListener("selectionchange", () => { if (document.activeElement === ta) settle() })
-ta.addEventListener("scroll", settle)
 addEventListener("pagehide", savePos)
 // Put the caret and the view back, clamped to a text that may have changed since.
 function restorePos(s: Spot) {
   const num = (n: unknown) => (Number.isFinite(n) ? Math.max(0, Math.floor(n as number)) : 0)
-  const line = Math.min(num(s.line), lineStarts.length - 1)
-  const end = (l: number) => (l + 1 < lineStarts.length ? lineStarts[l + 1] - 1 : ta.value.length)
-  const pos = Math.min(lineStarts[line] + num(s.col), end(line))
+  const line = doc().line(Math.min(num(s.line) + 1, doc().lines))
+  const pos = Math.min(line.from + num(s.col), line.to)
   ta.setSelectionRange(pos, pos)
-  const top = hl.children[Math.min(num(s.top), hl.children.length - 1)] as HTMLElement | undefined
-  ta.scrollTop = top ? top.offsetTop : 0
-  hl.scrollTop = ta.scrollTop
+  view.dispatch({ effects: EditorView.scrollIntoView(doc().line(Math.min(num(s.top) + 1, doc().lines)).from, { y: "start", yMargin: 0 }) })
 }
 function goPlace(dir: "back" | "forward") {
   if (!current) return void toast("Open a file first.")
@@ -4185,15 +4050,13 @@ async function goTo(path: string, line: number, col: number, utf16 = false, len 
   }
   pendingJump = null
   if (track) leave(trail, here(), { path, line, col })
-  if (mode === "review") setMode("edit")
-  const l = Math.min(line, lineStarts.length - 1)
+  const l = Math.min(line, doc().lines - 1)
   const text = lineText(l)
-  const pos = lineStarts[l] + (utf16 ? Math.min(col, text.length) : [...text].slice(0, col).join("").length)
+  const pos = lineStart(l) + (utf16 ? Math.min(col, text.length) : [...text].slice(0, col).join("").length)
   ta.focus({ preventScroll: true })
   jumpSel = len ? [pos, pos + len] : null
   ta.setSelectionRange(pos, pos + len) // a search result selects the match
-  const div = hl.children[l] as HTMLElement | undefined
-  if (div) ta.scrollTop = Math.max(0, div.offsetTop - ta.clientHeight / 3)
+  reveal(pos)
   showDiagnosticAtCaret()
   return true
 }
@@ -4211,11 +4074,10 @@ function applyKeyFix(n: Nowhere, key: string) {
     return
   }
   if (ta.readOnly) return void toast("Wait a moment, then try again.")
-  if (mode === "review") setMode("edit")
-  const span = n.line < lineStarts.length ? keySpan(lineText(n.line), n.col, n.key) : null
+  const span = n.line < doc().lines ? keySpan(lineText(n.line), n.col, n.key) : null
   if (!span) return void toast(`${n.key} has moved. Open it to fix by hand.`)
-  const at = lineStarts[n.line] + span.from
-  edit(at, lineStarts[n.line] + span.to, key)
+  const at = lineStart(n.line) + span.from
+  edit(at, lineStart(n.line) + span.to, key)
   ta.setSelectionRange(at, at + key.length)
 }
 
@@ -4236,7 +4098,6 @@ async function applyErrorFix(fix: ErrorFix) {
     return
   }
   if (ta.readOnly || leaving) return void toast("Wait a moment, then try again.")
-  if (mode === "review") setMode("edit")
   if (fix.kind === "path" && fix.to === undefined) {
     const r = await askPicture({ type: "pick_image" })
     if (r.cancelled) return
@@ -4253,6 +4114,7 @@ async function applyErrorFix(fix: ErrorFix) {
 function followCaret() {
   clearTimeout(followTimer)
   followTimer = window.setTimeout(() => {
+    if (previewKind === "markdown" && current === previewing) return void toPreview({ caret: ta.selectionStart })
     if (!current?.endsWith(".typ") || !previewing || !isOpen("preview")) return
     const l = lineOf(ta.selectionStart)
     if (followed === `${current}:${l}`) return // only when the caret moves to another line
@@ -4262,8 +4124,8 @@ function followCaret() {
     const before = ta.value.slice(start, ta.selectionStart).replace(/<[\w:.-]*>?\s*$/, "")
     const m = /[\p{L}\p{N}][^\p{L}\p{N}]*$/u.exec(before)
     const at = m ? start + m.index : ta.selectionStart
-    const al = lineOf(at)
-    send({ type: "scroll_preview", path: current, line: al, col: [...ta.value.slice(lineStarts[al], at)].length })
+    const al = doc().lineAt(at)
+    send({ type: "scroll_preview", path: current, line: al.number - 1, col: [...al.text.slice(0, at - al.from)].length })
   }, 300)
 }
 
@@ -4275,10 +4137,50 @@ connectEditor(edit, () => openInline("cite"), () => {
   addPictures([{ type: "pick_image" }], ta.selectionEnd)
   return true
 })
+// ---------- Smart documents: the Comments pane where the preview goes ----------
+
+function setCommenting(on: boolean) {
+  $("preview-group").classList.toggle("commenting", on)
+  $("comments").hidden = !on
+  $("comments-tab").setAttribute("aria-pressed", String(on))
+  $("preview-tab").setAttribute("aria-pressed", String(!on))
+  placePreview()
+}
+$("comments-tab").onclick = () => {
+  store.set("smart.tab", "comments")
+  setCommenting(true)
+}
+$("preview-tab").onclick = () => {
+  store.set("smart.tab", "preview")
+  setCommenting(false)
+}
+connectSmart({
+  send,
+  req: () => ++reqSeq,
+  path: () => current,
+  text: () => ta.value,
+  caret: () => ta.selectionStart,
+  replace: (from, to, text) => edit(from, to, text),
+  reveal: (from, to) => {
+    ta.focus()
+    ta.setSelectionRange(from, to)
+    reveal(from)
+  },
+  paint: showSmart,
+  model: () => edApi() ?? {},
+  problem: edWhy,
+  showComments: (show) => {
+    $("side-tabs").hidden = !show
+    setCommenting(show && store.get("smart.tab") !== "preview")
+    if (show && !isOpen("preview")) setPanel("preview", true) // the comments are the point of it
+  },
+})
+
 connectChat({
   send: (msg: any) => send(msg.type === "prompt" ? { ...msg, ...chApi() } : msg),
   context: () => ({ path: current, selection: ta.selectionEnd > ta.selectionStart ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : null }),
   save: flushSave,
+  notes: addNotes,
   working: (busy) => {
     // A turn with an API or Apple's model leaves the agent as it was.
     if (busy ? !chApi() : agentState === "working") agentState = busy ? "working" : "ready"
@@ -4297,11 +4199,9 @@ for (const k of ["sidebar-w", "chat-w", "preview-fr"]) {
   const v = store.get(k)
   if (v) app.style.setProperty(`--${k}`, v)
 }
-$("app-name").textContent = APP_NAME
-$("welcome-mark").textContent = $("start-title").textContent = APP_NAME
+$("start-title").textContent = APP_NAME
 function renderAutosave() {
-  $("sb-autosave").innerHTML = `${icon("save")} <span>${autosave ? "Auto save" : "Auto save off"}</span>`
-  $("sb-autosave").style.opacity = autosave ? "" : "0.75"
+  $("sb-autosave").innerHTML = `${icon("save")} <span>Auto save</span><span class="keys">${autosave ? "On" : "Off"}</span>`
   $("sb-autosave").title = autosave
     ? "Saving as you type. Click to save only with Cmd+S."
     : "Saving only with Cmd+S. Click to save as you type."
@@ -4316,7 +4216,8 @@ $("sb-autosave").onclick = () => {
 renderAutosave()
 window.addEventListener("beforeunload", (e) => {
   // The page reloads: save now when it can be; otherwise ask to stay.
-  if (autosave && !holdSave) return void flushSave()
+  flushSmart()
+  if (autosave && !holdSave && !saveError) return void flushSave()
   if (isDirty()) {
     e.preventDefault()
     e.returnValue = ""
@@ -4326,6 +4227,7 @@ window.addEventListener("beforeunload", (e) => {
 async function readyToQuit() {
   const ok = await leaveCurrent()
   holdTyping(false) // nothing replaces the text: the window closes, or the writer stays
+  for (let i = 0; i < 20 && saving.size; i++) await new Promise((r) => setTimeout(r, 100))
   return ok
 }
 // Closing the window sends no "beforeunload", so it asks here instead.
@@ -4360,19 +4262,6 @@ const askPicture = (msg: object) =>
       done({ error: String(e) })
     })
   })
-
-// The text position under a screen point, read from the highlight copy of the text behind the field.
-function posAtPoint(x: number, y: number): number {
-  ta.style.pointerEvents = "none"
-  const range = document.caretRangeFromPoint?.(x, y)
-  ta.style.pointerEvents = ""
-  const div = range && hl.contains(range.startContainer) ? ([...hl.children].find((d) => d.contains(range.startContainer)) as Element | undefined) : undefined
-  if (!range || !div) return ta.selectionEnd
-  const before = document.createRange()
-  before.setStart(div, 0)
-  before.setEnd(range.startContainer, range.startOffset)
-  return Math.min(lineStarts[[...hl.children].indexOf(div)] + before.toString().length, ta.value.length)
-}
 
 // One figure block per picture, after the line at `at`, as one undoable edit. Typing waits meanwhile,
 // so no reply lands in the middle of new typing.
@@ -4425,7 +4314,7 @@ ta.addEventListener("paste", (e) => {
 
 // Files dragged in from Finder reach the page as Tauri events with paths, not as HTML drop events.
 const overEditor = (p: { x: number; y: number }) => {
-  const b = ta.getBoundingClientRect()
+  const b = view.scrollDOM.getBoundingClientRect()
   const [x, y] = [p.x / devicePixelRatio, p.y / devicePixelRatio]
   return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom ? [x, y] : null
 }
@@ -4442,7 +4331,7 @@ tauri.event.listen("tauri://drag-drop", ({ payload }: { payload: any }) => {
     const n = paths.length - pictures.length
     toast(`${n === 1 ? "That file is" : `${n} files are`} not a picture Quire can add. Use PNG, JPG, GIF, SVG, WebP or PDF.`)
   }
-  if (pictures.length) addPictures(pictures.map((from) => ({ type: "import_image", from })), posAtPoint(at[0], at[1]))
+  if (pictures.length) addPictures(pictures.map((from) => ({ type: "import_image", from })), posAt(at[0], at[1]))
 })
 
 // ---------- messages from the app ----------
@@ -4470,12 +4359,19 @@ function onMessage(msg: any) {
       if (root && msg.root && msg.root !== root) resetForFolder(msg.root)
       if (msg.root && msg.root !== root) renderRecent([msg.root, ...recent().filter((p) => p !== msg.root)].slice(0, 8))
       if (msg.root) opening = ""
+      // What Quarto builds beside a document (report_files) starts closed: nobody edits it.
+      for (const d of (msg.dirs ?? []) as string[]) {
+        const doc = /^(.+)_files$/.exec(d)?.[1]
+        if (doc && !(msg.root === root && dirs.includes(d)) && msg.files.some((f: string) => f.startsWith(`${doc}.`))) collapsed.add(d)
+      }
+      if (msg.root !== root) offered?.remove()
       root = msg.root
+      loadNotes()
       checkForStart()
       files = msg.files
-      renderPalette()
       dirs = msg.dirs ?? []
       changed = new Set(msg.changed)
+      if (!changed.size && notes.length && !running) store.del(notesKey()) // all decided
       labels = msg.labels ?? []
       cites = msg.cites ?? []
       nowhere = msg.missing ?? []
@@ -4496,19 +4392,28 @@ function onMessage(msg: any) {
       break
     case "file":
       openFile(msg.path, msg.content, msg.baseline)
+      openSmart(msg.smart ?? null)
       break
     case "update_ready":
       toast(`${APP_NAME} ${msg.version} is installed. It opens the next time you start ${APP_NAME}.`, "info", [
         { label: "Restart now", run: async () => (await readyToQuit()) && send({ type: "restart" }) },
       ])
       break
+    case "rule_added":
+      toast(`Your agent now gets this rule: "${msg.rule}" It is in ${msg.path}, where you can change it.`, "info", current === msg.path ? [] : [{ label: "Open It", run: () => leaveThen({ type: "open_file", path: msg.path }) }])
+      break
     case "notice":
       toast(msg.message, msg.kind)
       break
     case "file_changed":
       if (msg.path === current) {
-        if (msg.deleted) closeFile(`${msg.path} was deleted.`)
+        if (msg.deleted) onGone(msg.path)
         else onDiskChange(msg.content, msg.baseline)
+      } else if (msg.path === goneFile?.path && !msg.deleted) {
+        // It came back by itself: the old text must not go over it, and it opens again unless the writer went on.
+        goneFile!.notice.remove()
+        if (lastTyped < goneFile!.at) leaveThen({ type: "open_file", path: msg.path })
+        goneFile = null
       }
       if (msg.baseline != null) changed.add(msg.path)
       else changed.delete(msg.path)
@@ -4523,6 +4428,7 @@ function onMessage(msg: any) {
         compileMain = msg.path
         renderDiagnostics()
       }
+      if (previewing !== msg.path || previewKind !== msg.kind) lastBuild = null
       previewing = msg.path
       previewKind = msg.kind
       $("preview-name").textContent = `Preview ${baseName(msg.path)}`
@@ -4530,7 +4436,7 @@ function onMessage(msg: any) {
       // The Markdown and PDF viewers stay loaded (and keep their scroll) from file to file.
       showPreview(new URL(msg.url).href)
       if (previewKind === "markdown") sendMarkdown()
-      typedSent = "" // a new preview knows only the disk
+      typedSent = null // a new preview knows only the disk
       sendTyped()
       break
     }
@@ -4545,9 +4451,9 @@ function onMessage(msg: any) {
           message: "LaTeX could not compile this document. Show log has the details; Check Setup can check your TeX installation.", hints: [] }]
         if (!receiveDiagnostics(msg, tool ? "" : msg.log ?? "", tool)) break
         // The main page shows the readable error and offers the log on request.
-        if (previewKind === "pdf") toPreview({ ...msg, log: "", structured: true })
-        else toPreview(msg)
-      } else if (["pdf", "docx", "html"].includes(previewKind)) toPreview(msg)
+        if (previewKind === "pdf") buildToPreview({ ...msg, log: "", structured: true })
+        else buildToPreview(msg)
+      } else if (["pdf", "docx", "html"].includes(previewKind)) buildToPreview(msg)
       break
     }
     case "exporting":
@@ -4556,20 +4462,10 @@ function onMessage(msg: any) {
     case "exported":
       exported(msg.path)
       break
-    case "saved": {
-      // Only this save's text is on disk: a later save may still fail. Not ok: the disk had
-      // another program's text first, and file_changed already brought it here.
-      const s = saving.get(msg.req)
-      if (!s) break
-      saving.delete(msg.req)
-      if (msg.ok && s.path === current) {
-        saved = s.text
-        saveError?.remove()
-        updateDirty()
-      }
-      s.done("")
+    case "saved":
+      // Not ok: someone else wrote the file first. Their version is on its way as a change.
+      onSaved(msg.req, "", msg.ok !== false)
       break
-    }
     case "image_added":
       pictureReplies.get(msg.req)?.(msg)
       pictureReplies.delete(msg.req)
@@ -4611,7 +4507,7 @@ function onMessage(msg: any) {
       if (current && within(current, msg.from)) {
         current = move(current)
         lang = langOf(current) // x.txt renamed to x.md is Markdown now
-        resetLayer()
+        setLang(lang, levelOf)
         render()
         renderTab()
         updateInfo()
@@ -4736,6 +4632,9 @@ function onMessage(msg: any) {
     case "check_result":
       onChecked(msg.req, msg.text)
       break
+    case "comment_result":
+      onComment(msg.req, msg.text)
+      break
     case "cite_result":
       applyCite(msg)
       break
@@ -4745,11 +4644,21 @@ function onMessage(msg: any) {
     case "search_result":
       showSearch(msg.req, msg.hits ?? [], !!msg.more)
       break
+    // From the Edit menu, which takes Cmd+Z: a text box undoes its own typing, the rest is the document's.
+    case "undo":
+    case "redo":
+      if (document.activeElement?.matches("input, textarea")) document.execCommand(msg.type)
+      else if (!document.querySelector("dialog[open]")) {
+        ta.focus({ preventScroll: true })
+        msg.type === "undo" ? undoTyping() : redoTyping()
+      }
+      break
     case "jump":
       followed = `${msg.path}:${msg.line}` // the preview is already there
       goTo(msg.path, msg.line, msg.col)
       break
     case "error":
+      if (msg.op === "save" && onSaved(msg.req, `${msg.message.replace(/^save: /, "").replace(/[.\s]*$/, "")}.`)) break
       if (pictureReplies.has(msg.req)) {
         // A picture import that failed: addPictures releases the editor and says it once.
         pictureReplies.get(msg.req)!({ error: msg.message })
@@ -4793,6 +4702,7 @@ function onMessage(msg: any) {
       }
       const tool = msg.op === "preview" || msg.op === "export" ? /\b(tinymist|TeX|LaTeX|Quarto|Pandoc|tectonic|latexmk)\b/.exec(String(msg.message).split("\n")[0]) : null
       if (tool && /needs|not found|not installed|install|could not show a preview/i.test(msg.message)) {
+        if (msg.op === "preview" && /needs/.test(msg.message) && isOpen("preview") && !$("preview").dataset.url) return previewNeeds(tool[1])
         // One notice per missing tool, however often the writer tries again.
         const old = toolErrors.get(tool[1])
         if (!old?.isConnected)
@@ -4800,21 +4710,15 @@ function onMessage(msg: any) {
         return
       }
       if (msg.op === "save") {
-        const s = saving.get(msg.req)
-        saving.delete(msg.req)
-        // One notice at a time, however often auto save tries again.
-        if (s?.path === current && !saveError?.isConnected) {
-          saveError = toast(`${baseName(s.path)} was not saved. ${msg.message} Your text is still here.`, "error", [
-            { label: "Try again", run: () => flushSave(true) },
-          ])
-        }
-        s?.done(msg.message)
+        // Answered above: its file is not open and nobody waits for it.
       } else if (msg.op === "warm" && msg.kind === "check") {
         ckError = msg.message
         renderCkStatus()
       } else if (msg.op === "warm") {
         // Autocomplete could not start yet: say so where it lives, without a notice.
         $("sb-ac").title = `Autocomplete is not ready: ${msg.message}`
+      } else if (msg.op === "comment") {
+        onCommentError(msg.req, msg.message.replace(/^comment: /, ""))
       } else if (msg.req && rw?.req === msg.req) {
         rwStatus(msg.message, "error")
       } else if (msg.req && ckWant?.req === msg.req) {

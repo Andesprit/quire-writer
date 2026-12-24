@@ -107,15 +107,76 @@ const PREVIEW_SCROLLBARS: &str = r#"if (window !== top) document.documentElement
 
 /// tinymist's preview draws only the pages in view. It shows the other pages as canvases
 /// inside its SVG, which WebKit paints at the wrong place, over the first pages: hide them (a
-/// page is blank until it scrolls into view). And draw the pages that scroll in at once:
-/// tinymist waits half a second after a scroll, but draws as soon as the window resizes.
+/// page is blank until it scrolls into view), and do not draw them either: a canvas took about
+/// 18 MB a page, 3.5 GB for a document of 218 pages. And draw the pages that scroll in at once:
+/// tinymist waits half a second after a scroll, but draws as soon as the window resizes. Around
+/// the pages it shows the desk of the app, not a grey of its own.
 const TINYMIST_PARTIAL: &str = r#"if (window !== top) {
-  document.documentElement.append(Object.assign(document.createElement("style"), { textContent: ".typst-svg-mixin-canvas { display: none !important; }" }))
+  document.documentElement.append(Object.assign(document.createElement("style"), { textContent: ":root, body, #typst-app { --typst-preview-background-color: transparent !important; } .typst-svg-mixin-canvas { display: none !important; }" }))
+  const off = (canvas) => canvas.parentElement?.className === "typst-page-canvas"
+  for (const side of ["width", "height"]) {
+    const own = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, side)
+    Object.defineProperty(HTMLCanvasElement.prototype, side, { ...own, set(n) { own.set.call(this, off(this) ? 1 : n) } })
+  }
+  const context = HTMLCanvasElement.prototype.getContext
+  HTMLCanvasElement.prototype.getContext = function (...args) {
+    if (off(this)) throw new Error("Quire draws no page out of view") // null would stop tinymist's renderer for good
+    return context.apply(this, args)
+  }
+  // It drops a scroll to the caret that comes before its first pages: say when they are there.
+  new MutationObserver((_, seen) => {
+    if (document.querySelector("[id=typst-app] .typst-page")) seen.disconnect(), parent.postMessage("drawn", "*")
+  }).observe(document, { childList: true, subtree: true })
+  // After a resize tinymist holds the place it had for 0.6 s, and every drawing renews that, so it
+  // pulled a scroll back: let go when the writer or the caret moves the page. A far jump goes at once.
+  const letGo = () => { for (const doc of document.getElementById("typst-container")?.documents ?? []) doc.impl.clearSvgResizeAnchor?.() }
+  for (const move of ["wheel", "pointerdown", "keydown"]) addEventListener(move, letGo, { capture: true, passive: true })
+  const scrollTo = Element.prototype.scrollTo
+  Element.prototype.scrollTo = function (to, ...rest) {
+    letGo()
+    if (Math.abs(to?.top - this.scrollTop) > 2 * this.clientHeight) to = { ...to, behavior: "instant" }
+    return scrollTo.call(this, to, ...rest)
+  }
   let queued = 0
   addEventListener("scroll", (e) => {
     if (e.target.id === "typst-container-main" && !queued) queued = setTimeout(() => { queued = 0; dispatchEvent(new Event("resize")) }, 50)
   }, true)
 }"#;
+
+/// Whether the page has text that is not on the disk yet.
+static UNSAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Quit in the Dock, a logout and a restart of the Mac end the app without closing its window, so
+/// the page never got to save or to ask. With unsaved text, close the window instead: that asks.
+#[cfg(target_os = "macos")]
+fn ask_before_quit(app: tauri::AppHandle) {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{class, ffi, msg_send, sel};
+    static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+    let _ = APP.set(app);
+    extern "C-unwind" fn should_terminate(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+        if !UNSAVED.load(std::sync::atomic::Ordering::Relaxed) {
+            return 1; // NSTerminateNow
+        }
+        if let Some(w) = APP.get().and_then(|a| a.get_window("main")) {
+            let _ = w.close();
+        }
+        0 // NSTerminateCancel
+    }
+    // The delegate is the window library's (tao), which does not answer this question itself.
+    unsafe {
+        let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let delegate: *mut AnyObject = msg_send![ns_app, delegate];
+        let Some(delegate) = delegate.as_ref() else { return };
+        let answer: extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize = should_terminate;
+        ffi::class_addMethod(
+            delegate.class() as *const AnyClass as *mut AnyClass,
+            sel!(applicationShouldTerminate:),
+            std::mem::transmute::<_, Imp>(answer),
+            c"Q@:@".as_ptr(),
+        );
+    }
+}
 
 /// Every message from the page comes through here.
 #[tauri::command]
@@ -123,6 +184,7 @@ fn message(app: tauri::AppHandle, msg: Value) {
     match msg["type"].as_str() {
         Some("restart") => app.request_restart(), // to open an installed update; the page saved first
         Some("preview_frame") => place_preview(&app, &msg),
+        Some("unsaved") => UNSAVED.store(msg["yes"] == true, std::sync::atomic::Ordering::Relaxed),
         #[cfg(windows)]
         Some("preview_color") => preview_color(&app, &msg),
         _ => project::receive(msg),
@@ -273,19 +335,6 @@ const PREVIEW_COLOR_WATCHER: &str = r#"{
   new MutationObserver(say).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
 }"#;
 
-/// The colored layer paints comments and emphasis in the editor font's own italic, whose
-/// glyphs run wider than the regular ones the text field draws behind them (the field has
-/// one face for everything). A comment that wraps then wraps at other words in the field,
-/// and every line under it drifts: clicks write a line away from where the writer aimed,
-/// and selections take in text they do not show. Slant the regular glyphs instead: the same
-/// widths, so both layers wrap as one, and near the same look.
-#[cfg(windows)]
-const EDITOR_TOKEN_METRICS: &str = r#"{
-  const style = document.createElement("style")
-  style.textContent = ".layer .tk-comment, .layer .tk-emphasis { font-style: oblique 10deg }"
-  document.documentElement.append(style)
-}"#;
-
 /// Paint the web view's own background the panel's color, when it changed: every call
 /// crosses into the web view's process.
 #[cfg(windows)]
@@ -404,8 +453,7 @@ fn main() {
             #[cfg(windows)]
             let main_page = WebviewBuilder::new("main", WebviewUrl::App("index.html".into()))
                 .auto_resize()
-                .initialization_script(PREVIEW_COLOR_WATCHER)
-                .initialization_script(EDITOR_TOKEN_METRICS);
+                .initialization_script(PREVIEW_COLOR_WATCHER);
             #[cfg(not(windows))]
             let main_page = WebviewBuilder::new("main", WebviewUrl::App("index.html".into())).auto_resize();
             window.add_child(main_page, LogicalPosition::new(0.0, 0.0), size)?;
@@ -420,6 +468,7 @@ fn main() {
             // window is the way out there, and it asks too.
             #[cfg(target_os = "macos")]
             {
+                ask_before_quit(app.handle().clone());
                 let menu = Menu::default(app.handle())?;
                 if let Some(MenuItemKind::Submenu(m)) = menu.items()?.first() {
                     m.remove_at(m.items()?.len() - 1)?;
@@ -427,6 +476,14 @@ fn main() {
                     m.insert(&MenuItem::with_id(app, "setup", "Check Setup…", true, None::<&str>)?, 1)?;
                     #[cfg(not(debug_assertions))] // a dev build has no app bundle to replace
                     m.insert(&MenuItem::with_id(app, "update", "Check for Updates…", true, None::<&str>)?, 1)?; // under About
+                }
+                // The built-in Undo knows only what was typed: after Accept, Reject or Replace all it is
+                // off, and takes Cmd+Z with it. The page knows them all.
+                if let Some(m) = menu.items()?.iter().find_map(|i| i.as_submenu().filter(|m| m.text().is_ok_and(|t| t == "Edit"))) {
+                    for (i, (id, name, keys)) in [("undo", "Undo", "Cmd+Z"), ("redo", "Redo", "Cmd+Shift+Z")].into_iter().enumerate() {
+                        m.remove_at(i)?;
+                        m.insert(&MenuItem::with_id(app, id, name, true, Some(keys))?, i)?;
+                    }
                 }
                 app.set_menu(menu)?;
             }
@@ -438,6 +495,7 @@ fn main() {
                     let _ = w.close();
                 }
             }
+            id @ ("undo" | "redo") => project::send(serde_json::json!({"type": id})),
             "setup" => project::receive(serde_json::json!({"type": "check_setup"})),
             "update" => {
                 let app = app.clone();

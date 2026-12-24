@@ -9,7 +9,7 @@ const KEEP_AGENT: usize = 15; // versions from outside edits (an agent, another 
 const MAX_AGE_MS: u64 = 30 * 24 * 3600 * 1000;
 
 /// A stable folder name for a path (FNV-1a), so the project path never shows up on disk as a tree.
-fn slot(root: &str, rel: &str) -> String {
+pub fn slot(root: &str, rel: &str) -> String {
     let h = root.bytes().chain([0]).chain(rel.bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     format!("{h:016x}")
 }
@@ -58,7 +58,7 @@ pub fn record(base: &Path, root: &str, rel: &str, old: &str, now: u64, force: bo
     if old.is_empty() || newest.is_some_and(|t| (!force && now.saturating_sub(t) < GAP_MS) || read(base, root, rel, t).as_deref() == Some(old)) {
         return false;
     }
-    let _ = fs::remove_file(dir.join(if outside { format!("{now}.txt") } else { format!("{now}.agent.txt") })); // one version per millisecond
+    let now = newest.map_or(now, |t| now.max(t + 1)); // two versions in one millisecond: both stay
     if fs::create_dir_all(&dir).and_then(|()| fs::write(dir.join(if outside { format!("{now}.agent.txt") } else { format!("{now}.txt") }), old)).is_err() {
         return false; // history is a bonus: never fail the writer's save over it
     }

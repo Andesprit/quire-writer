@@ -52,3 +52,4 @@ window.addEventListener("message", (e) => {
 addEventListener("resize", () => pageWidth && fit())
 
 load().then(() => pages.children.length && say(""))
+parent.postMessage("ready", "*") // a build may have ended while this page loaded: ask for its result

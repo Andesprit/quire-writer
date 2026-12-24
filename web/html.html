@@ -8,11 +8,12 @@
   <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'" />
   <style>
     html, body { height: 100%; }
-    body { margin: 0; display: flex; flex-direction: column; background: #fff; font: 13px -apple-system, system-ui, sans-serif; }
+    body { position: relative; margin: 0; display: flex; flex-direction: column; background: #fff; font: 13px -apple-system, system-ui, sans-serif; }
     #note { margin: 0; padding: 8px 16px; background: #fff8e1; color: #5c4400; white-space: pre-wrap; font: 12px ui-monospace, Menlo, monospace; }
     #note:empty { display: none; }
     #note.busy { background: #f3f3f3; color: #555; font-family: -apple-system, system-ui, sans-serif; }
     #page { flex: 1; width: 100%; border: 0; }
+    #page.next { position: absolute; inset: 0; height: 100%; visibility: hidden; }
   </style>
 </head>
 <body>

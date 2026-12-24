@@ -1,38 +1,33 @@
-// Self-check for keeping unsaved typing and for the changes to review. Run: node web/merge.test.ts
+// Self-check for keeping unsaved typing when the file changes on disk. Run: node web/merge.test.ts
 import assert from "node:assert"
-import { Text } from "@codemirror/state"
-import { Chunk } from "@codemirror/merge"
-import { diff, rebase, type Change } from "./merge.ts"
+import { changesTo, merge, type Change } from "./merge.ts"
 
-const apply = (s: string, c: Change) => s.slice(0, c.from) + c.insert + s.slice(c.to)
+const apply = (s: string, cs: Change[]) => [...cs].reverse().reduce((t, c) => t.slice(0, c.from) + c.insert + t.slice(c.to), s)
 const base = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph."
 
 // The writer typed at the top, the agent changed the end: both kept.
 const mine = base.replace("First", "My first")
-const theirs = base.replace("Third paragraph.", "Third paragraph, improved.")
-assert.equal(apply(mine, rebase(base, mine, theirs)!), "My first paragraph.\n\nSecond paragraph.\n\nThird paragraph, improved.")
+assert.equal(apply(mine, merge(base, mine, base.replace("Third paragraph.", "Third paragraph, improved."))!), "My first paragraph.\n\nSecond paragraph.\n\nThird paragraph, improved.")
 
 // The agent changed the top, the writer typed at the end: both kept.
 const mine2 = base + " More."
-const theirs2 = base.replace("First", "1st")
-assert.equal(apply(mine2, rebase(base, mine2, theirs2)!), "1st paragraph.\n\nSecond paragraph.\n\nThird paragraph. More.")
+assert.equal(apply(mine2, merge(base, mine2, base.replace("First", "1st"))!), "1st paragraph.\n\nSecond paragraph.\n\nThird paragraph. More.")
 
-// Both changed the same sentence: no guess, the writer decides.
-assert.equal(rebase(base, base.replace("Second", "2nd"), base.replace("Second paragraph", "Middle")), null)
+// The agent changed the top and the end while the writer typed in between: all three kept.
+const mine3 = base.replace("Second", "My second")
+assert.equal(apply(mine3, merge(base, mine3, base.replace("First", "1st").replace("Third", "3rd"))!), "1st paragraph.\n\nMy second paragraph.\n\n3rd paragraph.")
 
-// The changes to review, kept up to date as the writer types: the same as diffing again.
-const chapter = Array.from({ length: 400 }, (_, i) => `Paragraph ${i} says something about pumps.`).join("\n")
-const edited = chapter.replace("Paragraph 10 says", "Paragraph 10 now says").replace("Paragraph 300 says", "P300 says")
-const spans = (d: readonly Chunk[]) => d.map((c) => [c.fromA, c.toA, c.fromB, c.toB])
-let d = diff(chapter, edited, null)
-for (const typed of [edited.replace("Paragraph 200", "Paragraph 200x"), edited.replace("Paragraph 200", "Paragraph 200xy"), edited.replace("Paragraph 10 now says", "Paragraph 10 says")]) {
-  d = diff(chapter, typed, d)
-  assert.deepEqual(spans(d.chunks), spans(Chunk.build(Text.of(chapter.split("\n")), Text.of(typed.split("\n")))))
+// Both changed the same words: no guess, the writer decides.
+assert.equal(merge(base, base.replace("Second", "2nd"), base.replace("Second paragraph", "Middle")), null)
+
+// The changes always lead to the other text, whatever happens to lines and to the end.
+let seed = 3
+const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
+for (let i = 0; i < 3000; i++) {
+  const make = () => Array.from({ length: rnd(7) }, () => ["", "a", "b c", "a b", "\n"][rnd(5)]).join(["\n", " "][rnd(2)])
+  const [a, b] = [make(), make()]
+  const cs = changesTo(a, b)
+  assert.equal(apply(a, cs), b, JSON.stringify([a, b, cs]))
+  for (let k = 1; k < cs.length; k++) assert.ok(cs[k].from >= cs[k - 1].to, JSON.stringify([a, b, cs]))
 }
-// The agent rewrote every paragraph: worked out in moments, not minutes.
-const rewritten = chapter.split("\n").map((l) => l.split(" ").reverse().join(" ")).join("\n")
-const started = Date.now()
-d = diff(chapter, rewritten, null)
-d = diff(chapter, rewritten + " typed", d)
-assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`)
 console.log("ok")

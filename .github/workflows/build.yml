@@ -78,7 +78,8 @@ jobs:
           curl -fsSLO "https://github.com/Myriad-Dreamin/tinymist/releases/download/$TINYMIST/$file.sha256"
           $sum -c "$file.sha256"
           # The .zip holds the program alone, the .tar.gz a folder with it.
-          if [ -n "$exe" ]; then unzip "$file"; else tar xzf "$file" --strip-components 1; fi
+          # Windows: its own tar opens a .zip, Git's does not, and the runner has no unzip.
+          if [ -n "$exe" ]; then "$SYSTEMROOT/System32/tar.exe" -xf "$file"; else tar xzf "$file" --strip-components 1; fi
           mv "tinymist$exe" "tinymist-$target$exe" # the sidecar name Tauri expects
           rm "$file" "$file.sha256"
 

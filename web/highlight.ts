@@ -75,7 +75,7 @@ const typst: Parser = (stream, s) => {
     if (!stream.through("*/")) s.raw = "*/"
     return "comment"
   }
-  if (stream.sol() && stream.match(/^=+\s/)) { stream.skipToEnd(); return "heading" }
+  if (stream.sol() && stream.match(/^=+\s.*?(?=\s*<[\w:.-]+>\s*$|$)/)) return "heading" // its label is not part of it
   if (stream.match("```")) { s.raw = "```"; return "raw" }
   if (stream.match(/^`[^`]*`/)) return "raw"
   if (stream.match("$")) { s.math = "$"; return "math" }
@@ -151,7 +151,7 @@ const markdown: Parser = (stream, s) => {
     if (s.start && stream.match(/^---\s*$/)) { s.raw = "---"; return "raw" }
     const fence = stream.match(/^\s*(```+|~~~+)/) as RegExpMatchArray | null
     if (fence) { s.raw = fence[1]; stream.skipToEnd(); return "raw" }
-    if (stream.match(/^#{1,6}\s.*/)) return "heading"
+    if (stream.match(/^#{1,6}\s.*?(?=\s*\{#[^}]*\}\s*$|$)/)) return "heading"
     if (stream.match(/^\s*(?:[-*+]|\d+[.)])\s/) || stream.match(/^\s*>\s?/)) return "keyword"
   }
   if (stream.match("<!--")) {
@@ -178,21 +178,31 @@ const PARSERS: Record<Lang, Parser | null> = { typst, latex, quarto: markdown, m
 
 const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!)
 
-// One line as HTML spans (class "tk-<token>"). Updates `state` for the next line.
-export function highlightLine(line: string, state: State, lang: Lang): string {
+/** One line as [from, to, token] pieces, only the colored ones. Updates `state` for the next line. */
+export function tokensOf(line: string, state: State, lang: Lang): [number, number, string][] {
   const parser = PARSERS[lang]
-  if (!parser) return esc(line)
+  if (!parser) return []
   const s = new Stream(line)
-  let out = ""
+  const out: [number, number, string][] = []
   while (!s.eol()) {
     const style = parser(s, state)
     if (s.pos === s.start) s.next() // never stall on a zero-width token
-    const piece = esc(line.slice(s.start, s.pos))
-    out += style ? `<span class="tk-${style}">${piece}</span>` : piece
+    if (style) out.push([s.start, s.pos, style])
     s.start = s.pos
   }
   state.start = false
   return out
+}
+
+// One line as HTML spans (class "tk-<token>"). Updates `state` for the next line.
+export function highlightLine(line: string, state: State, lang: Lang): string {
+  let out = ""
+  let at = 0
+  for (const [from, to, style] of tokensOf(line, state, lang)) {
+    out += `${esc(line.slice(at, from))}<span class="tk-${style}">${esc(line.slice(from, to))}</span>`
+    at = to
+  }
+  return out + esc(line.slice(at))
 }
 
 export function highlightHTML(text: string, lang: Lang): string {

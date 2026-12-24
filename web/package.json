@@ -5,12 +5,14 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build",
-    "check": "tsc -p . && node highlight.test.ts && node merge.test.ts && node suggest.test.ts && node diagnostics.test.ts && node find.test.ts && node palette.test.ts && node names.test.ts && node outline.test.ts && node preflight.test.ts && node refcomplete.test.ts && node figure.test.ts && node goal.test.ts && node shortcuts.test.ts && node suggestkeys.test.ts && node history.test.ts && node sections.test.ts && node places.test.ts && node errorfix.test.ts"
+    "check": "tsc -p . && node highlight.test.ts && node merge.test.ts && node marks.test.ts && node why.test.ts && node blocks.test.ts && node suggest.test.ts && node smart.test.ts && node search.test.ts && node pages.test.ts && node diagnostics.test.ts && node find.test.ts && node names.test.ts && node outline.test.ts && node preflight.test.ts && node refcomplete.test.ts && node figure.test.ts && node goal.test.ts && node shortcuts.test.ts && node suggestkeys.test.ts && node history.test.ts && node sections.test.ts && node places.test.ts && node errorfix.test.ts"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/merge": "^6.12.2",
     "@codemirror/state": "^6.7.6",
-    "@fontsource/ia-writer-quattro": "^5.3.0",
+    "@codemirror/view": "6.44.3",
+    "@fontsource-variable/literata": "^5.3.1",
     "@vscode/codicons": "^0.0.46-24",
     "docx-preview": "^0.4.1",
     "katex": "^0.18.10",

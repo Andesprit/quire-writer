@@ -35,7 +35,9 @@ that breaks one of them fails there.
 
 - It keeps the promises in [PRODUCT.md](PRODUCT.md): the writer's text comes first, nothing
   the agent does lands without review, and no screen assumes one vendor's agent.
-- The editor stays a plain text field, so Grammarly and the spellchecker keep working.
+- The editor keeps acting as a text field for macOS, so Grammarly and the spellchecker can
+  work. `@codemirror/view` is pinned: 6.44.4 hangs when one types with the caret out of sight.
+- A key must show in under 16 ms in a 200-page document. See [PERF.md](PERF.md).
 - Small and focused. One change per pull request.
 - It reads like the code around it: same naming, same comment style.
 - A test for logic that can break (parsing, diffs, file changes).

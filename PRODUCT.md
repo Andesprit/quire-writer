@@ -25,8 +25,9 @@ because nothing lands without their say.
 - Bring your own agent: connects to any ACP agent (Claude, Codex, Gemini and others from
   the ACP registry) using the writer's own subscription. Model and agent can be switched
   at any time.
-- The editor stays a real text field for Grammarly and the spellchecker, which VS Code and
-  Cursor do not support.
+- The editor acts as a text field for macOS, so Grammarly and the spellchecker can read and
+  change it. (Checked with macOS Accessibility on 23 December 2026; not yet with Grammarly itself.)
+- No wait at any length: a key shows at once on page 200.
 
 ## Operating Context
 
@@ -48,7 +49,17 @@ because nothing lands without their say.
   Apple's on-device model (macOS 26). The chat with an API or Apple's model only answers.
 - Suggestions: the model checks the open file and mistakes are underlined in red; a click (or
   Cmd+.) shows the fix to apply or dismiss. Off by default; its own model and instructions.
-- Track changes: accept, reject or modify each change; accept/reject all; restore all files
+- Smart documents: Markdown with a Comments pane where the preview goes. The writer sets a
+  brief and a voice; Ask (Cmd+Alt+M) gets a comment on the paragraph at the cursor, with
+  replies and an optional rewrite to accept. Uses the Edits model. Comments live in
+  `.quire/smart/<file>.json`; the document stays plain Markdown.
+- Reasons and rules: a mark says why it is there (the agent ends its answer with notes, which the
+  chat does not show); marks of one kind are decided together; three refusals of a kind offer a
+  rule for `writing-rules.md`, which goes to the agent from then on. No reason is ever made up: a
+  mark the agent did not explain shows none.
+- Track changes: red marks in the text, with a yes and a no in the margin; accept or reject
+  each paragraph or all; Cmd+Z takes a decision back; undecided changes
+  survive quitting; restore all files
   to before a chat message.
 - Agent picker plus the options each agent reports (mode, model, effort, others).
 - One open file at a time today; tabs are not built yet.
@@ -58,12 +69,13 @@ because nothing lands without their say.
 - The name is Quire. It is set in one place in the editor (`APP_NAME`) and in the app's
   build settings. The open-source project and its repository are Quire Writer
   (`Andesprit/quire-writer`), because other products are called Quire.
-- The user pinned VS Code and Cursor as the interface reference: activity bar, explorer,
-  editor tabs, side panels, status bar, command-style controls, played straight.
-- Personality comes from color themes, as in VS Code: the layout stays the same and a theme
-  changes the look. VS Code Dark Modern and Light Modern stay (the default follows the system);
-  the Quire themes are Series (book covers, one color per kind of file), Galley (printer's
-  proof, agent changes in red ink), Coupon (ticket wallet) and Slate (blackboard).
+- The page is the hero: a sheet for the text, a sheet for the preview, page edges for the
+  place in the document, and one bar. This replaced the VS Code layout (activity bar, explorer,
+  tabs, status bar) on 23 December 2026, on a branch the owner has still to accept.
+- Red has one meaning: an agent changed this, or this needs you. It is never the only sign.
+- The default look follows the system: Quire light and dark, grown from the Galley theme. Series,
+  Coupon, Slate, VS Code Light and VS Code Dark stay as choices. A look changes colours and
+  fonts, never the layout. See [DESIGN.md](DESIGN.md).
 - The app icon is a chalk Q on slate, made with Codex. The full-size source is
   `src-tauri/app-icon.png`.
 

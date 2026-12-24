@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -24,7 +25,7 @@ use tokio_tungstenite::tungstenite::{self, protocol::WebSocketConfig};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::agent::{
-    apple_problem, chat_plain, check_plain, check_prompt, complete_plain, complete_prompt, find_agent, inline_plain, inline_prompt, registry, stop_chat_plain, Agent, Plain, BRIDGE,
+    apple_problem, chat_plain, check_plain, check_prompt, comment_plain, comment_prompt, complete_plain, complete_prompt, find_agent, EXPLAIN, inline_plain, inline_prompt, registry, stop_chat_plain, Agent, Plain, BRIDGE,
 };
 use crate::engine;
 use crate::history;
@@ -33,7 +34,10 @@ use crate::ProcessGroup;
 use crate::{killpg, lock, NoWindow, SIGKILL, SIGTERM};
 
 const TEXT_EXT: [&str; 14] = ["typ", "tex", "qmd", "md", "bib", "sty", "cls", "yml", "yaml", "toml", "txt", "csv", "json", "xml"];
-const MAX_FILE: u64 = 2_000_000;
+const MAX_FILE: u64 = 2_000_000; // data; a document may be larger: 2 MB are about 1,000 pages
+const MAX_DOCUMENT: u64 = 20_000_000;
+/// The writer's rules for the agent, one a line, in the project itself: theirs to read and change.
+const RULES: &str = "writing-rules.md";
 const DEFAULT_AGENT: &str = "claude-acp";
 const TROUBLESHOOTING: &str = "https://andesprit.com/quire-writer/troubleshooting.html";
 
@@ -137,8 +141,8 @@ pub fn language_name(path: &str) -> &'static str {
 
 /// The file as text, with \r\n and \r turned into \n as the editor's text field does anyway,
 /// and without a byte order mark at the start: an invisible mark that makes WebKit measure the
-/// whole text field again on every key, three times slower in a long chapter. A save writes
-/// the file without it.
+/// whole text field again on every key, three times slower in a long chapter. A save puts
+/// both back (`as_in_file`).
 fn read_text(p: &Path) -> Result<String, String> {
     let text = String::from_utf8(fs::read(p).map_err(err)?).map_err(|_| format!("{} is not UTF-8 text.", p.display()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -694,6 +698,8 @@ pub struct Workspace {
     typed_text: BTreeMap<String, String>,
     typed_generation: u64,
     diagnostic_tx: Option<tokio::sync::watch::Sender<DiagnosticInput>>,
+    gone: BTreeMap<String, (String, Option<String>)>, // files deleted while open here: text and review baseline, should they come back
+    waiting_kept: u64,        // what `keep_waiting` wrote last
     history: Option<PathBuf>, // where earlier versions of files are kept: the app's data folder, never the project
 }
 
@@ -825,6 +831,33 @@ impl Workspace {
         }
     }
 
+    /// Where the changes that wait for review are kept: one file per project, beside the history.
+    fn waiting_file(&self) -> Option<PathBuf> {
+        Some(self.history.as_ref()?.join(history::slot(&page(self.root.as_ref()?), "")).with_extension("review.json"))
+    }
+
+    /// The changes that waited when this folder was last open. A file that is gone or is back to
+    /// its old text has nothing to review.
+    fn waiting(&self) -> Option<BTreeMap<String, String>> {
+        let mut kept: BTreeMap<String, String> = serde_json::from_slice(&fs::read(self.waiting_file()?).ok()?).ok()?;
+        kept.retain(|rel, base| self.known.get(rel).is_some_and(|now| now != base));
+        Some(kept)
+    }
+
+    /// Keep the texts before the unreviewed changes, so quitting does not accept them unseen.
+    fn keep_waiting(&mut self) {
+        let mut hash = std::hash::DefaultHasher::new();
+        self.baseline.hash(&mut hash);
+        let now = hash.finish();
+        let Some(file) = self.waiting_file().filter(|_| now != self.waiting_kept) else { return };
+        let _ = if self.baseline.is_empty() {
+            fs::remove_file(file)
+        } else {
+            fs::create_dir_all(file.parent().unwrap()).and_then(|()| write_safe(&file, &json!(self.baseline).to_string()))
+        };
+        self.waiting_kept = now;
+    }
+
     /// Earlier versions of `rel`, newest first, with their text.
     fn versions(&self, rel: &str) -> Vec<Value> {
         let (Some(base), Some(root)) = (&self.history, &self.root) else { return vec![] };
@@ -840,7 +873,7 @@ impl Workspace {
         let root = self.root()?;
         let p = resolve(&root.join(rel));
         if !p.starts_with(root) {
-            return Err(format!("Path outside the project: {rel}")); // never read or write outside the folder
+            return Err(format!("Path outside the folder: {rel}")); // never read or write outside the folder
         }
         Ok(p)
     }
@@ -866,7 +899,7 @@ impl Workspace {
     fn norm(&self, rel: &str) -> Result<String, String> {
         let p = self.path(rel)?;
         if p == self.root()? {
-            return Err("That is the project folder itself.".into());
+            return Err("That is the open folder itself.".into());
         }
         Ok(page(p.strip_prefix(self.root()?).unwrap()))
     }
@@ -1021,9 +1054,9 @@ impl Workspace {
         }
         let mut written: Vec<&String> = vec![];
         for (path, text) in &texts {
-            if let Err(e) = fs::write(self.path(path)?, text) {
+            if let Err(e) = write_safe(&self.path(path)?, text) {
                 for p in written {
-                    let _ = fs::write(self.path(p)?, &self.known[p]);
+                    let _ = write_safe(&self.path(p)?, &self.known[p]);
                 }
                 return Err(format!("{path} was not changed: {} Nothing was renamed.", err(e)));
             }
@@ -1032,11 +1065,12 @@ impl Workspace {
         let moved_on = fs::create_dir_all(dst.parent().unwrap()).and_then(|()| fs::rename(&src, &dst));
         if let Err(e) = moved_on {
             for p in written {
-                let _ = fs::write(self.path(p)?, &self.known[p]);
+                let _ = write_safe(&self.path(p)?, &self.known[p]);
             }
             return Err(err(e));
         }
         self.keep_moved(&old, &new);
+        self.move_sides(&old, &new)?;
         self.forget(&old, Some(&new));
         let texts: BTreeMap<String, String> = texts.into_iter().map(|(p, t)| (moved(&p, &old, &new), t)).collect();
         let op = if texts.is_empty() { None } else { Some(self.record(&texts, Some((old.clone(), new.clone())))) };
@@ -1050,6 +1084,17 @@ impl Workspace {
         Ok(())
     }
 
+    /// A Smart document's comments go with it.
+    fn move_sides(&self, old: &str, new: &str) -> Result<(), String> {
+        for (from, to) in self.sides(old)?.into_iter().zip(self.sides(new)?) {
+            if from.exists() && !to.exists() {
+                fs::create_dir_all(to.parent().unwrap()).map_err(err)?;
+                fs::rename(&from, &to).map_err(err)?;
+            }
+        }
+        Ok(())
+    }
+
     fn delete(&mut self, rel: &str) -> Result<(), String> {
         let rel = self.norm(rel)?;
         let p = self.path(&rel)?;
@@ -1057,10 +1102,33 @@ impl Workspace {
             return Err(format!("{rel} does not exist."));
         }
         trash(&p)?; // the Trash, not a permanent delete: the writer can get it back
+        for side in self.sides(&rel)? {
+            if side.exists() {
+                trash(&side)?;
+            }
+        }
         self.forget(&rel, None);
         send(json!({"type": "deleted", "path": rel}));
         send(self.state());
         Ok(())
+    }
+
+    /// The side file of a Smart document (a file), or the folder of the side files of the
+    /// documents in a folder.
+    fn sides(&self, rel: &str) -> Result<[PathBuf; 2], String> {
+        let root = self.root()?;
+        Ok([side_path(root, rel), root.join(".quire/smart").join(rel)])
+    }
+
+    /// A Smart document's side file, None for any other file. A broken one counts as missing.
+    fn read_side(&self, rel: &str) -> Option<Value> {
+        let rel = self.norm(rel).ok()?;
+        serde_json::from_str(&fs::read_to_string(side_path(self.root().ok()?, &rel)).ok()?).ok()
+    }
+
+    fn save_side(&self, rel: &str, data: &Value) -> Result<(), String> {
+        let rel = self.norm(rel)?;
+        write_side(&side_path(self.root()?, &rel), data)
     }
 
     /// `search` over the editor's text where it has one, else what editor and disk agree on;
@@ -1076,7 +1144,9 @@ impl Workspace {
 
     fn read(&self, rel: &str) -> Option<String> {
         let p = self.path(rel).ok()?;
-        if p.metadata().ok()?.len() > MAX_FILE {
+        let most = if lang_of(rel) == Lang::Text { MAX_FILE } else { MAX_DOCUMENT };
+        // A file open here is read whatever its size: it may have grown while the writer worked.
+        if p.metadata().ok()?.len() > most && !self.known.contains_key(rel) {
             return None;
         }
         read_text(&p).ok()
@@ -1096,8 +1166,14 @@ impl Workspace {
             self.history = APP.get().and_then(|a| a.path().app_data_dir().ok()).map(|d| d.join("history"));
         }
         self.typed_text.clear();
+        self.gone.clear();
+        self.known.clear();
+        for rel in self.files()? {
+            finish_write(&dir.join(rel));
+        }
         self.known = self.files()?.into_iter().filter_map(|rel| Some((rel.clone(), self.read(&rel)?))).collect();
-        self.baseline.clear();
+        self.baseline = self.waiting().unwrap_or_default();
+        self.waiting_kept = 0;
         self.checkpoints.clear(); // `turn` goes on counting: the chat keeps the old folder's turns
         self.stop_preview(); // it shows a file from the previous folder
         if let Some((_, task)) = self.watcher.take() {
@@ -1127,10 +1203,50 @@ impl Workspace {
         })
     }
 
+    /// The writer's own rules as the agent hears them, or "".
+    fn rules(&self) -> String {
+        let text = self.path(RULES).ok().and_then(|p| read_text(&p).ok()).unwrap_or_default();
+        let rules: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with(['-', '*'])).collect();
+        // ponytail: the first 4,000 characters; nobody writes more rules than that.
+        let rules: String = rules.join("\n").chars().take(4000).collect();
+        if rules.is_empty() { rules } else { format!("The writer's own rules. Follow them in every change:\n{rules}\n\n") }
+    }
+
+    fn add_rule(&mut self, rule: &str) -> Result<(), String> {
+        let p = self.path(RULES)?;
+        let mut text = if p.exists() {
+            read_text(&p)?
+        } else {
+            "# Writing rules\n\nYour agent gets the list below before it changes your text. Change or delete any line.\n\n".into()
+        };
+        let line = format!("- {}", rule.lines().next().unwrap_or("").trim());
+        if text.lines().any(|l| l.trim() == line) {
+            return Ok(());
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text += &format!("{line}\n");
+        write_safe(&p, &text).map_err(err)?;
+        // The writer asked for it: not a change to review.
+        self.known.insert(RULES.into(), text.clone());
+        send(json!({"type": "file_changed", "path": RULES, "content": text, "baseline": self.baseline.get(RULES)}));
+        send(self.state());
+        Ok(())
+    }
+
     /// Whether the disk now has `content`.
     fn save(&mut self, rel: &str, content: &str, baseline: Option<String>) -> Result<bool, String> {
         let p = self.path(rel)?;
-        let disk = self.read(rel);
+        let disk = match read_text(&p) {
+            Ok(text) => Some(text),
+            Err(_) if !p.exists() => None, // new, or deleted by someone else: the writer's text puts it back
+            // There is a file, but not one Quire can show: never write over what the writer has not seen.
+            Err(e) => {
+                let why = if e.ends_with("not UTF-8 text.") { "Another program saved it, and not as UTF-8 text." } else { e.as_str() };
+                return Err(format!("{why} Quire left that file as it is. Rename or move it, then try again"));
+            }
+        };
         if let Some(disk) = &disk {
             if self.known.get(rel).is_some_and(|k| k != disk) {
                 // Someone else wrote the file since we last looked: keep their
@@ -1144,7 +1260,8 @@ impl Workspace {
             if let Some(old) = &disk {
                 self.keep(rel, old, false);
             }
-            fs::write(&p, content).map_err(err)?;
+            fs::create_dir_all(p.parent().unwrap()).map_err(err)?; // put back after its folder went too
+            write_safe(&p, content).map_err(err)?;
         }
         self.known.insert(rel.into(), content.into());
         self.set_baseline(rel, Some(content), baseline);
@@ -1163,6 +1280,18 @@ impl Workspace {
     }
 
     fn external(&mut self, rel: &str, new: String) {
+        // Deleted and written again (git, a sync service): compared with what it was, not all new.
+        if let Some((text, base)) = self.gone.remove(rel).filter(|_| !self.known.contains_key(rel)) {
+            self.known.insert(rel.into(), text.clone());
+            if let Some(base) = base {
+                self.baseline.insert(rel.into(), base);
+            }
+            if text == new {
+                let base = self.baseline.get(rel);
+                send(json!({"type": "file_changed", "path": rel, "content": new, "baseline": base}));
+                return;
+            }
+        }
         let old = self.known.get(rel).cloned();
         if old.as_ref() == Some(&new) {
             return;
@@ -1188,10 +1317,11 @@ impl Workspace {
         for f in files {
             self.unshadow(&f);
             let old = self.known.remove(&f);
+            let base = self.baseline.remove(&f);
             if let Some(old) = &old {
                 self.keep(&f, old, true);
+                self.gone.insert(f.clone(), (old.clone(), base));
             }
-            self.baseline.remove(&f);
             if self.turn > 0 {
                 self.checkpoints.entry(self.turn).or_default().entry(f.clone()).or_insert(old);
             }
@@ -1221,9 +1351,9 @@ impl Workspace {
     fn write_all(&mut self, new: BTreeMap<String, String>, verb: &str) -> Result<usize, String> {
         let mut done: Vec<String> = vec![];
         for (path, text) in &new {
-            if let Err(e) = fs::write(self.path(path)?, text) {
+            if let Err(e) = write_safe(&self.path(path)?, text) {
                 for p in &done {
-                    let _ = fs::write(self.path(p)?, &self.known[p]);
+                    let _ = write_safe(&self.path(p)?, &self.known[p]);
                 }
                 return Err(format!("{path} was not changed: {} Nothing was {verb}.", err(e)));
             }
@@ -1270,9 +1400,9 @@ impl Workspace {
         }
         let mut done: Vec<&String> = vec![];
         for path in &back {
-            if let Err(e) = fs::write(self.path(path)?, &files[path].0) {
+            if let Err(e) = write_safe(&self.path(path)?, &files[path].0) {
                 for p in done {
-                    let _ = fs::write(self.path(p)?, &files[p].1);
+                    let _ = write_safe(&self.path(p)?, &files[p].1);
                 }
                 return Err(format!("{path} was not restored: {} Nothing was undone.", err(e)));
             }
@@ -1308,9 +1438,9 @@ impl Workspace {
         }
         let mut done: Vec<&String> = vec![];
         for (path, (before, _, _)) in &files {
-            if let Err(e) = fs::write(self.path(path)?, before) {
+            if let Err(e) = write_safe(&self.path(path)?, before) {
                 for p in done {
-                    let _ = fs::write(self.path(p)?, &files[p].1);
+                    let _ = write_safe(&self.path(p)?, &files[p].1);
                 }
                 return Err(format!("{path} was not restored: {} Nothing was undone.", err(e)));
             }
@@ -1319,12 +1449,13 @@ impl Workspace {
         let moved_back = fs::create_dir_all(dst.parent().unwrap()).and_then(|()| fs::rename(&src, &dst));
         if let Err(e) = moved_back {
             for p in done {
-                let _ = fs::write(self.path(p)?, &files[p].1);
+                let _ = write_safe(&self.path(p)?, &files[p].1);
             }
             return Err(err(e));
         }
         self.operations.remove(at);
         self.keep_moved(new, old);
+        self.move_sides(new, old)?;
         self.forget(new, Some(old));
         send(json!({"type": "renamed", "from": new, "to": old}));
         let mut back = vec![];
@@ -1476,7 +1607,7 @@ impl Workspace {
                     if let Some(now) = self.known.get(&rel) {
                         self.keep(&rel, now, true);
                     }
-                    fs::write(&p, text).map_err(err)?;
+                    write_safe(&p, text).map_err(err)?;
                     self.known.insert(rel.clone(), text.clone());
                     // Changes from earlier turns that wait for review still do.
                     let earlier = self.baseline.get(&rel).cloned();
@@ -1595,8 +1726,22 @@ fn watch(root: PathBuf) -> Result<(RecommendedWatcher, JoinHandle<()>), String> 
             while let Ok(Some(p)) = tokio::time::timeout(wait(), rx.recv()).await {
                 paths.insert(p);
             }
-            if ws().changed_on_disk(&root, paths) {
-                compile();
+            let (here, missing): (BTreeSet<_>, BTreeSet<_>) = paths.into_iter().partition(|p| p.exists());
+            // git and sync services delete a file and write it again: gone is what is still gone a moment later.
+            for (paths, wait) in [(here, 0), (missing, 400)] {
+                if paths.is_empty() {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                let build = {
+                    let mut w = ws();
+                    let build = w.changed_on_disk(&root, paths);
+                    w.keep_waiting();
+                    build
+                };
+                if build {
+                    compile();
+                }
             }
         }
     });
@@ -1706,7 +1851,7 @@ async fn typst_preview(rel: &str, asked: u64) -> Result<(), String> {
                 }
             }
         });
-        tokio::spawn(follow(incoming, id));
+        tokio::spawn(follow(incoming));
     }
     send(json!({"type": "preview", "path": rel, "kind": "live", "url": format!("http://127.0.0.1:{port}")}));
     Ok(())
@@ -1762,10 +1907,12 @@ fn compile() {
             b.again = true;
             return;
         }
-        b.running = true;
         let (main, out, to, id) = (b.main.clone(), b.out.clone(), b.to, b.id);
         let bib = w.bib_file(&main).ok().filter(|(_, linked)| *linked).and_then(|(b, _)| w.path(&b).ok());
         let (Ok(file), Ok(root)) = (w.path(&main), w.root().map(Path::to_path_buf)) else { return };
+        if let Some(b) = &mut w.built {
+            b.running = true; // only once a build really starts: it is what clears this again
+        }
         (file, root, bib, out, to, id)
     };
     tokio::spawn(async move {
@@ -1852,6 +1999,8 @@ fn signed_in(agent: &Agent) -> bool {
 /// is a whole install script: `fix_label` is what the row shows of it, as short as the
 /// Mac's `brew install` line, while Copy still hands over the script itself.
 fn row(id: &str, label: &str, status: &str, detail: String, fix: &str) -> Value {
+    // Without Homebrew there is no command to offer: the tool's own site has an installer.
+    let site = (cfg!(target_os = "macos") && fix.is_empty() && matches!(status, "error" | "warn" | "off")).then(|| tool_site(id)).flatten();
     let runnable = !fix.is_empty() && (cfg!(target_os = "macos") || cfg!(windows));
     let fix_label = (cfg!(windows) && !fix.is_empty()).then(|| {
         format!("Install {}", match id {
@@ -1863,7 +2012,19 @@ fn row(id: &str, label: &str, status: &str, detail: String, fix: &str) -> Value 
             _ => "tinymist",
         })
     });
-    json!({"id": id, "label": label, "status": status, "detail": detail, "fix": fix, "fix_label": fix_label, "runnable": runnable})
+    json!({"id": id, "label": label, "status": status, "detail": detail, "fix": fix, "fix_label": fix_label, "runnable": runnable, "site": site})
+}
+
+fn tool_site(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "node" => "nodejs.org",
+        "uv" => "docs.astral.sh/uv",
+        "tinymist" => "github.com/Myriad-Dreamin/tinymist/releases",
+        "tectonic" => "tectonic-typesetting.github.io",
+        "quarto" => "quarto.org",
+        "pandoc" => "pandoc.org",
+        _ => return None,
+    })
 }
 
 /// The command that installs `what` on this computer. The page runs one back through
@@ -1878,6 +2039,9 @@ async fn install_fix(what: &str) -> String {
         major.is_some_and(|m| m < 22)
     };
     if cfg!(target_os = "macos") {
+        if !on_path("brew") {
+            return String::new();
+        }
         match (what, old_node) {
             ("quarto", false) => "brew install --cask quarto".into(),
             (_, true) => format!("brew upgrade {what}"),
@@ -2422,20 +2586,16 @@ async fn keep_lines(stream: impl tokio::io::AsyncRead + Unpin, said: std::sync::
 }
 
 /// A click in the preview: show that place in the editor.
-async fn follow(mut incoming: impl Stream<Item = Result<tungstenite::Message, tungstenite::Error>> + Unpin, id: u64) {
+async fn follow(mut incoming: impl Stream<Item = Result<tungstenite::Message, tungstenite::Error>> + Unpin) {
     // Ends when the preview is closed or replaced.
     while let Some(Ok(raw)) = incoming.next().await {
         let msg: Value = raw.to_text().ok().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
-        let mut w = ws();
-        if msg["event"] == "outline" && w.preview_id == id {
-            w.preview_shown = true; // tinymist sends the outline once the page has drawn
-        }
         if msg["event"] != "editorScrollTo" || !msg["start"].as_array().is_some_and(|s| !s.is_empty()) {
             continue;
         }
         let p = PathBuf::from(msg["filepath"].as_str().unwrap_or(""));
         let p = p.canonicalize().unwrap_or(p);
-        if let Some(rel) = w.root.as_ref().and_then(|root| p.strip_prefix(root).ok()) {
+        if let Some(rel) = ws().root.as_ref().and_then(|root| p.strip_prefix(root).ok()) {
             // Not text inside a package.
             send(json!({"type": "jump", "path": page(rel), "line": msg["start"][0], "col": msg["start"][1]}));
             // The click went to the preview's own web view: the keys go back to the editor.
@@ -2874,21 +3034,39 @@ async fn pick_image() -> Result<Option<String>, String> {
 }
 
 /// The kinds of new project: id, name, starter file and its text.
-const TEMPLATES: [(&str, &str, &str, &str); 4] = [
+const TEMPLATES: [(&str, &str, &str, &str); 5] = [
     ("typst", "Typst", "main.typ", include_str!("../templates/main.typ")),
     ("latex", "LaTeX", "main.tex", include_str!("../templates/main.tex")),
     ("quarto", "Quarto", "index.qmd", include_str!("../templates/index.qmd")),
     ("markdown", "Markdown", "main.md", include_str!("../templates/main.md")),
+    ("smart", "Smart", "main.md", include_str!("../templates/smart.md")),
 ];
 
-/// Put the starter file of a new project in `dir`, never over a file already there.
-fn write_template(dir: &str, (_, _, file, text): (&str, &str, &str, &str)) -> Result<(), String> {
+/// Put the starter file of a new project in `dir`, never over a file already there. A Smart
+/// document also gets its side file, which is what makes it Smart.
+fn write_template(dir: &str, (kind, _, file, text): (&str, &str, &str, &str)) -> Result<(), String> {
     let p = Path::new(dir).join(file);
     fs::File::create_new(&p).map_err(|e| match e.kind() {
-        ErrorKind::AlreadyExists => format!("{file} already exists in that folder. Open it with Open Project instead."),
+        ErrorKind::AlreadyExists => format!("{file} already exists in that folder. Open that folder instead."),
         _ => e.to_string(),
     })?;
-    fs::write(&p, text).map_err(err)
+    fs::write(&p, text).map_err(err)?;
+    if kind == "smart" {
+        write_side(&side_path(Path::new(dir), file), &json!({"brief": "", "voice": "inkling", "comments": []}))?;
+    }
+    Ok(())
+}
+
+/// Where a Smart document keeps its brief, its voice and its comments: a hidden file in the
+/// project, so the document itself stays plain Markdown. A folder's documents keep theirs in
+/// the folder of the same name under `.quire/smart`.
+fn side_path(root: &Path, rel: &str) -> PathBuf {
+    root.join(".quire/smart").join(format!("{rel}.json"))
+}
+
+fn write_side(p: &Path, data: &Value) -> Result<(), String> {
+    fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
+    fs::write(p, serde_json::to_string_pretty(data).map_err(|e| e.to_string())?).map_err(err)
 }
 
 async fn chat(text: &str, path: Option<&str>, selection: Option<&str>, plain: Option<Plain>) {
@@ -2900,6 +3078,10 @@ async fn chat(text: &str, path: Option<&str>, selection: Option<&str>, plain: Op
     let mut context = path.filter(|p| !p.is_empty()).map_or(String::new(), |p| format!("\n\n(The writer has {p} open.)"));
     if let Some(selection) = selection.filter(|s| !s.is_empty()) {
         context += &format!("\n\nSelected text:\n{selection}");
+    }
+    let rules = ws().rules();
+    if plain.is_none() {
+        context += &format!("\n\n{rules}{EXPLAIN}");
     }
     send(json!({"type": "turn_start", "turn": turn, "text": text}));
     let asked = match &plain {
@@ -2964,9 +3146,66 @@ async fn send_apple() {
     }
 }
 
+/// Write a file so that a full disk or a crash halfway cannot leave it cut short: a hidden copy
+/// next to it first, then the file itself (written in place, it keeps its tags and links).
+fn write_safe(p: &Path, content: &str) -> std::io::Result<()> {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let copy = p.with_file_name(format!(".{name}.quire-saving"));
+    if p.exists() {
+        fs::OpenOptions::new().write(true).open(p)?; // read-only: say so before anything is written
+    }
+    let content = &as_in_file(&fs::read(p).unwrap_or_default(), content);
+    if let Err(e) = fs::write(&copy, content) {
+        let _ = fs::remove_file(&copy);
+        return Err(e);
+    }
+    fs::write(p, content)?; // the copy stays when this fails: it holds the text
+    let _ = fs::remove_file(&copy);
+    Ok(())
+}
+
+/// The app or the Mac stopped in the middle of `write_safe`: the file holds only the start of its
+/// copy. Finish the write.
+fn finish_write(p: &Path) {
+    let copy = p.with_file_name(format!(".{}.quire-saving", p.file_name().unwrap_or_default().to_string_lossy()));
+    let Ok(whole) = fs::read(&copy) else { return };
+    if fs::read(p).is_ok_and(|cut| whole.starts_with(&cut)) && fs::write(p, &whole).is_ok() {
+        let _ = fs::remove_file(&copy);
+    }
+}
+
+/// `text` with the byte order mark and the line endings the file has (`old`), so a save changes
+/// only the lines the writer changed. Lines before and after the change keep their own ending; in
+/// between, and for new lines, the ending the file uses most.
+fn as_in_file(old: &[u8], text: &str) -> String {
+    let old = std::str::from_utf8(old).unwrap_or("");
+    let (mark, old) = old.strip_prefix('\u{feff}').map_or(("", old), |rest| ("\u{feff}", rest));
+    if !old.contains('\r') {
+        return format!("{mark}{text}");
+    }
+    let mut was: Vec<(&str, &str)> = vec![]; // each line and what ends it
+    let mut rest = old;
+    while let Some(at) = rest.find(['\r', '\n']) {
+        let end = if rest[at..].starts_with("\r\n") { 2 } else { 1 };
+        was.push((&rest[..at], &rest[at..at + end]));
+        rest = &rest[at + end..];
+    }
+    let most = ["\r\n", "\n", "\r"].into_iter().rev().max_by_key(|e| was.iter().filter(|l| l.1 == *e).count()).unwrap();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let (now, last) = lines.split_at(lines.len() - 1);
+    let same = was.iter().zip(now).take_while(|(w, n)| w.0 == **n).count();
+    let after = was[same..].iter().rev().zip(now[same..].iter().rev()).take_while(|(w, n)| w.0 == **n).count();
+    let mut out = String::from(mark);
+    for (i, line) in now.iter().enumerate() {
+        out += line;
+        out += if i < same { was[i].1 } else if i >= now.len() - after { was[was.len() - (now.len() - i)].1 } else { most };
+    }
+    out + last[0]
+}
+
 // Messages that read or write files. Each carries the folder the page is showing, so a
 // page still showing another folder can never write into this one.
-const FILE_OPS: [&str; 19] = ["list_history", "snapshot", "pick_image", "import_image", "paste_image", "open_file", "save", "typed", "review", "create", "rename", "rename_label", "replace_in_project", "undo_operation", "delete", "preview", "restore", "cite", "export"];
+const FILE_OPS: [&str; 21] = ["add_rule", "list_history", "snapshot", "pick_image", "import_image", "paste_image", "open_file", "save", "smart_save", "typed", "review", "create", "rename", "rename_label", "replace_in_project", "undo_operation", "delete", "preview", "restore", "cite", "export"];
 
 fn field<'a>(msg: &'a Value, key: &str) -> Result<&'a str, String> {
     msg[key].as_str().ok_or_else(|| format!("'{key}' is missing"))
@@ -2989,11 +3228,11 @@ async fn handle(msg: &Value) -> Result<(), String> {
             let template = match t {
                 "new_project" => {
                     let kind = f("kind")?;
-                    Some(*TEMPLATES.iter().find(|k| k.0 == kind).ok_or(format!("Unknown project type: {kind}"))?)
+                    Some(*TEMPLATES.iter().find(|k| k.0 == kind).ok_or(format!("Unknown kind of document: {kind}"))?)
                 }
                 _ => None,
             };
-            let prompt = template.map_or("Open a project folder".into(), |k| format!("Choose the folder for the new {} project", k.1));
+            let prompt = template.map_or("Open a folder".into(), |k| format!("Choose the folder for the new {} document", k.1));
             let path = match opt("path").filter(|p| !p.is_empty()) {
                 Some(p) => Some(p.to_string()),
                 None => pick_folder(&prompt).await,
@@ -3014,17 +3253,21 @@ async fn handle(msg: &Value) -> Result<(), String> {
                 return Err(format!("{name} is not a text file, so it cannot be opened here."));
             }
             let w = ws();
-            let content = w.read(rel).ok_or_else(|| format!("Cannot open {rel}"))?;
-            send(json!({"type": "file", "path": rel, "content": content, "baseline": w.baseline.get(rel)}));
+            let content = w.read(rel).ok_or_else(|| {
+                let why = w.path(rel).and_then(|p| read_text(&p)).err().unwrap_or_else(|| "It is larger than 2 MB.".into());
+                format!("{rel} cannot be opened. {}", if why.ends_with("not UTF-8 text.") { "It is not saved as UTF-8 text. Save it as UTF-8 in the program that made it.".into() } else { why })
+            })?;
+            send(json!({"type": "file", "path": rel, "content": content, "baseline": w.baseline.get(rel), "smart": w.read_side(rel)}));
+        }
+        "smart_save" => ws().save_side(f("path")?, &msg["data"])?,
+        "save" => {
+            let ok = ws().save(f("path")?, f("content")?, opt("baseline").map(String::from))?;
+            // The page waits for this answer before it lets the text go.
+            send(json!({"type": "saved", "path": f("path")?, "req": msg["req"], "ok": ok}));
         }
         "search" => {
             let (hits, more) = ws().find(f("query")?, msg["case"].as_bool().unwrap_or(false), msg["word"].as_bool().unwrap_or(false), 2000, opt("path").zip(opt("content")));
             send(json!({"type": "search_result", "req": msg["req"], "hits": hits, "more": more}));
-        }
-        "save" => {
-            // Each save hears back by its `req`: the page keeps its text as unsaved until then.
-            let ok = ws().save(f("path")?, f("content")?, opt("baseline").map(String::from))?;
-            send(json!({"type": "saved", "path": f("path")?, "req": msg["req"], "ok": ok}));
         }
         "typed" => {
             let mut w = ws();
@@ -3100,6 +3343,7 @@ async fn handle(msg: &Value) -> Result<(), String> {
         }
         "delete" => ws().delete(f("path")?)?,
         "preview" => preview(f("path")?, f("to")?, msg["asked"].as_u64().unwrap_or(0)).await?,
+        "preview_drawn" => ws().preview_shown = true,
         "scroll_preview" => ws().scroll_preview(f("path")?, &msg["line"], &msg["col"])?,
         "cite" => {
             let mut result = cite(f("id")?, opt("path").unwrap_or(""), opt("key")).await?;
@@ -3107,6 +3351,11 @@ async fn handle(msg: &Value) -> Result<(), String> {
             send(result);
         }
         "prompt" => chat(f("text")?, opt("path"), opt("selection"), Plain::of(msg)).await,
+        "add_rule" => {
+            let rule = f("rule")?;
+            ws().add_rule(rule)?;
+            send(json!({"type": "rule_added", "rule": rule, "path": RULES}));
+        }
         "cancel" => {
             stop_chat_plain();
             BRIDGE.cancel("chat").await
@@ -3123,6 +3372,11 @@ async fn handle(msg: &Value) -> Result<(), String> {
         #[cfg(windows)]
         "setup_input" => setup_input(f("text")?)?,
         "stop_setup_run" => stop_setup_run(),
+        #[cfg(target_os = "macos")]
+        "open_site" => {
+            let site = tool_site(f("id")?).ok_or("No site for that.")?;
+            Command::new("open").arg(format!("https://{site}")).spawn().map_err(err)?;
+        }
         "troubleshooting" => {
             #[cfg(target_os = "macos")]
             Command::new("open").arg(TROUBLESHOOTING).no_window().spawn().map_err(err)?;
@@ -3137,12 +3391,20 @@ async fn handle(msg: &Value) -> Result<(), String> {
             let model = Plain::of(msg);
             // Apple's small model rewrites the text around the selection too when it has it.
             let (before, after) = if matches!(model, Some(Plain::Apple)) { ("", "") } else { (f("before")?, f("after")?) };
-            let prompt = inline_prompt(f("path")?, f("instruction")?, f("selected")?, before, after);
+            let prompt = inline_prompt(f("path")?, &format!("{}\n{}", f("instruction")?, ws().rules()), f("selected")?, before, after);
             let text = match model {
                 Some(model) => inline_plain(&model, prompt).await?,
                 None => BRIDGE.inline(&prompt).await?,
             };
             send(json!({"type": "inline_result", "req": msg["req"], "text": text}));
+        }
+        "comment" => {
+            let prompt = comment_prompt(f("voice")?, opt("brief").unwrap_or(""), f("path")?, f("document")?, f("paragraph")?, opt("thread").unwrap_or(""));
+            let text = match Plain::of(msg) {
+                Some(model) => comment_plain(&model, prompt).await?,
+                None => BRIDGE.comment(&prompt).await?,
+            };
+            send(json!({"type": "comment_result", "req": msg["req"], "text": text}));
         }
         "complete" => {
             let prompt = complete_prompt(f("prompt")?, opt("path").unwrap_or(""), f("before")?, f("after")?);
@@ -3153,7 +3415,7 @@ async fn handle(msg: &Value) -> Result<(), String> {
             send(json!({"type": "complete_result", "req": msg["req"], "text": text}));
         }
         "check" => {
-            let prompt = check_prompt(f("prompt")?, opt("path").unwrap_or(""), f("text")?);
+            let prompt = check_prompt(&format!("{}\n{}", f("prompt")?, ws().rules()), opt("path").unwrap_or(""), f("text")?);
             let text = match Plain::of(msg) {
                 Some(model) => check_plain(&model, prompt).await?,
                 None => BRIDGE.check(&prompt).await?,
@@ -3202,6 +3464,9 @@ async fn safe(msg: Value) {
         Ok(()) if REPLACING.contains(&t) && !msg["req"].is_null() => send(json!({"type": "done", "req": msg["req"]})),
         Ok(()) => {}
     }
+    if t != "typed" {
+        ws().keep_waiting();
+    }
 }
 
 /// What a page that has just loaded shows first. Later changes come as they happen.
@@ -3248,7 +3513,7 @@ pub fn start(app: AppHandle, folder: Option<String>) {
                 w.asked += 1;
                 msg["asked"] = w.asked.into();
             }
-            if matches!(msg["type"].as_str(), Some("save" | "review" | "typed")) {
+            if matches!(msg["type"].as_str(), Some("save" | "smart_save" | "review" | "typed")) {
                 safe(msg).await; // in order, so an older save or text never lands after a newer one
             } else {
                 tokio::spawn(safe(msg));
@@ -3960,20 +4225,144 @@ mod tests {
     }
 
     #[test]
+    fn save_keeps_what_the_writer_did_not_change() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("quire-bytes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.md");
+        let mut w = Workspace { root: Some(dir.clone()), ..Default::default() };
+        // The byte order mark and every line ending stay as they were.
+        for (was, from, to, then) in [
+            ("\u{feff}one\r\ntwo\r\n", "two", "2", "\u{feff}one\r\n2\r\n"),
+            ("one\r\ntwo\r\n", "one", "one\nand", "one\r\nand\r\ntwo\r\n"),
+            ("a\r\nb\nc\r\nd\n", "c", "C", "a\r\nb\nC\r\nd\n"),
+            ("a\r\nb\nc\r\nd", "a\nb\nc\n", "", "d"),
+            ("a\rb\r", "b", "b", "a\rb\r"),
+            ("a\nb\n", "b", "", "a\n\n"),
+        ] {
+            fs::write(&p, was).unwrap();
+            w.known.insert("a.md".into(), w.read("a.md").unwrap());
+            let new = w.known["a.md"].replacen(from, to, 1);
+            assert_eq!(w.save("a.md", &new, None), Ok(true));
+            assert_eq!(fs::read_to_string(&p).unwrap(), then, "{was:?}");
+        }
+        // Another program wrote something Quire cannot read: it is not written over.
+        fs::write(&p, b"caf\xe9").unwrap();
+        assert!(w.save("a.md", "mine", None).unwrap_err().contains("UTF-8"));
+        assert_eq!(fs::read(&p).unwrap(), b"caf\xe9");
+        // A document over the size limit is still compared with the disk before a save.
+        let long = "x".repeat(MAX_DOCUMENT as usize + 1);
+        fs::write(&p, &long).unwrap();
+        w.known.insert("a.md".into(), long.clone());
+        fs::write(&p, format!("{long} theirs")).unwrap();
+        assert_eq!(w.save("a.md", "mine", None), Ok(false));
+        // A write that a crash cut short is finished when the folder opens.
+        fs::write(&p, "The first").unwrap();
+        fs::write(dir.join(".a.md.quire-saving"), "The first half and the second.").unwrap();
+        finish_write(&p);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "The first half and the second.");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_comes_back_is_not_all_new() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("quire-back-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut w = Workspace { root: Some(dir.clone()), ..Default::default() };
+        w.known.insert("a.md".into(), "mine".into());
+        w.gone("a.md");
+        w.external("a.md", "mine".into());
+        assert_eq!((w.known.get("a.md").map(String::as_str), w.baseline.len()), (Some("mine"), 0));
+        w.gone("a.md");
+        w.external("a.md", "mine, changed".into());
+        assert_eq!(w.baseline["a.md"], "mine");
+        w.gone("a.md");
+        w.external("a.md", "mine, changed".into());
+        assert_eq!(w.baseline["a.md"], "mine", "what waited for review still does");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn writing_rules() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("quire-rules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut w = Workspace { root: Some(dir.clone()), ..Default::default() };
+        assert_eq!(w.rules(), "");
+        w.add_rule("Do not change my semicolons.").unwrap();
+        w.add_rule("Do not change my semicolons.").unwrap();
+        w.add_rule("Do not change my dashes.\nAnd more").unwrap();
+        assert!(w.rules().contains("every change:\n- Do not change my semicolons.\n- Do not change my dashes.\n"));
+        assert!(w.baseline.is_empty(), "the writer's own rule is not a change to review");
+        // The writer's own edits count, and stay.
+        fs::write(dir.join(RULES), "Mine\n* Keep British spelling.").unwrap();
+        w.add_rule("Do not change my commas.").unwrap();
+        assert_eq!(fs::read_to_string(dir.join(RULES)).unwrap(), "Mine\n* Keep British spelling.\n- Do not change my commas.\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_never_cuts_short() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("quire-save-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut w = Workspace { root: Some(dir.clone()), ..Default::default() };
+        // A file whose folder went away is put back, folder and all.
+        assert_eq!(w.save("notes/a.md", "one", None), Ok(true));
+        assert_eq!(fs::read_to_string(dir.join("notes/a.md")).unwrap(), "one");
+        assert_eq!(fs::read_dir(dir.join("notes")).unwrap().count(), 1); // no copy left behind
+        // Someone else wrote it first: their text stays, and the page hears that ours was not written.
+        fs::write(dir.join("notes/a.md"), "theirs").unwrap();
+        assert_eq!(w.save("notes/a.md", "ours", None), Ok(false));
+        assert_eq!(fs::read_to_string(dir.join("notes/a.md")).unwrap(), "theirs");
+        assert_eq!(w.save("notes/a.md", "ours", None), Ok(true));
+        // The copy cannot be written (a folder is in its place, as when the disk is full): the file is whole.
+        fs::create_dir(dir.join("notes/.a.md.quire-saving")).unwrap();
+        assert!(w.save("notes/a.md", "longer than before", None).is_err());
+        assert_eq!(fs::read_to_string(dir.join("notes/a.md")).unwrap(), "ours");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn new_project() {
         let dir = std::env::temp_dir().join(format!("quire-new-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let d = dir.to_str().unwrap();
         for k in TEMPLATES {
-            write_template(d, k).unwrap();
-            assert_eq!(fs::read_to_string(dir.join(k.2)).unwrap(), k.3);
+            let sub = dir.join(k.0); // Markdown and Smart both start with main.md
+            fs::create_dir_all(&sub).unwrap();
+            write_template(sub.to_str().unwrap(), k).unwrap();
+            assert_eq!(fs::read_to_string(sub.join(k.2)).unwrap(), k.3);
+            // Only a Smart document has a side file.
+            assert_eq!(side_path(&sub, k.2).exists(), k.0 == "smart", "{}", k.0);
         }
+        let d = dir.join("typst");
         // The writer's own file is kept, not replaced by the template.
-        fs::write(dir.join("main.typ"), "mine").unwrap();
-        assert!(write_template(d, TEMPLATES[0]).is_err());
-        assert_eq!(fs::read_to_string(dir.join("main.typ")).unwrap(), "mine");
+        fs::write(d.join("main.typ"), "mine").unwrap();
+        assert!(write_template(d.to_str().unwrap(), TEMPLATES[0]).is_err());
+        assert_eq!(fs::read_to_string(d.join("main.typ")).unwrap(), "mine");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_side_file() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("quire-smart-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("a.md"), "text").unwrap();
+        fs::write(root.join("notes/b.md"), "text").unwrap();
+        let w = Workspace { root: Some(root.clone()), ..Default::default() };
+        let data = json!({"brief": "Quiz me", "voice": "editor", "comments": []});
+        assert_eq!(w.read_side("a.md"), None); // a plain Markdown file
+        w.save_side("a.md", &data).unwrap();
+        w.save_side("notes/b.md", &data).unwrap();
+        assert_eq!(w.read_side("a.md"), Some(data.clone()));
+        assert!(w.save_side("../outside.md", &data).is_err());
+        fs::write(side_path(&root, "a.md"), "{broken").unwrap();
+        assert_eq!(w.read_side("a.md"), None);
+        w.save_side("a.md", &data).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4021,6 +4410,17 @@ mod tests {
             fs::write(root.join("main.typ"), "agent again").unwrap();
             assert_eq!(w.save("main.typ", "stale editor text", Some("old".into())), Ok(false));
             assert_eq!(text("main.typ"), "agent again");
+
+            // Quitting does not accept them: they wait again when the folder opens.
+            w.history = Some(dir.with_extension("kept"));
+            w.keep_waiting();
+            let mut later = Workspace { root: w.root.clone(), known: w.known.clone(), history: w.history.clone(), ..Default::default() };
+            assert_eq!(later.waiting().unwrap(), w.baseline);
+            later.known.insert("main.typ".into(), "old".into()); // put back by hand meanwhile
+            assert_eq!(later.waiting().unwrap(), map(&[("new.typ", String::new())]));
+            later.keep_waiting(); // nothing waits now
+            assert!(later.waiting().is_none());
+            w.history = None;
 
             // Accepting everything clears the baseline.
             assert_eq!(w.save("main.typ", "agent again", None), Ok(true));
@@ -4076,14 +4476,25 @@ mod tests {
             w.create("figures", true).unwrap();
             assert!(root.join("figures").is_dir());
             w.baseline.insert("notes/ch1.typ".into(), "old text".into());
+            w.create("solo.md", false).unwrap();
+            let side = json!({"brief": "b", "voice": "inkling", "comments": []});
+            w.save_side("notes/ch1.typ", &side).unwrap();
+            w.save_side("solo.md", &side).unwrap();
             w.rename("notes", "chapters", &Value::Null).unwrap();
             assert!(root.join("chapters/ch1.typ").exists() && !root.join("notes").exists());
+            // A Smart document's side file follows it, alone or in a folder.
+            assert_eq!(w.read_side("chapters/ch1.typ"), Some(side.clone()));
+            assert!(!side_path(&root, "notes/ch1.typ").exists());
+            w.rename("solo.md", "duo.md", &Value::Null).unwrap();
+            assert_eq!((w.read_side("duo.md"), w.read_side("solo.md")), (Some(side.clone()), None));
+            w.delete("duo.md").unwrap();
             assert_eq!(w.baseline, map(&[("chapters/ch1.typ", "old text".to_string())]));
             assert!(w.create("chapters/ch1.typ", false).is_err());
             assert!(w.rename("chapters", "chapters/in", &Value::Null).is_err());
             assert!(w.delete("").is_err());
             w.delete("chapters").unwrap();
-            assert_eq!(*lock(&TRASHED), [root.join("chapters")]);
+            let smart = root.join(".quire/smart");
+            assert_eq!(*lock(&TRASHED), [root.join("duo.md"), smart.join("duo.md.json"), root.join("chapters"), smart.join("chapters")]);
             assert!(!w.baseline.contains_key("chapters/ch1.typ"));
 
             // Paths outside the folder are refused.
@@ -4105,7 +4516,7 @@ mod tests {
         safe(json!({"type": "open_file", "root": here, "req": 102, "path": "main.typ"})).await;
         assert_eq!(answers(102), [json!({"type": "done", "req": 102})]);
         safe(json!({"type": "open_file", "root": here, "req": 103, "path": "gone.typ"})).await;
-        assert_eq!(answers(103), [json!({"type": "error", "message": "Cannot open gone.typ", "req": 103, "op": "open_file", "kind": null})]);
+        assert_eq!(answers(103), [json!({"type": "error", "message": "gone.typ cannot be opened. It was not found: it may have been moved or deleted.", "req": 103, "op": "open_file", "kind": null})]);
 
         // Labels: definitions, uses, and look-alikes in comments, raw text, math and e-mails.
         let found = labels(&map(&[

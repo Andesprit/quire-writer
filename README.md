@@ -4,41 +4,57 @@ A macOS writing app for Typst, LaTeX, Quarto and Markdown with an AI agent of yo
 (Claude, Codex, Gemini and any other agent in the ACP registry), using your own agent login.
 Every change the agent makes waits for your review. In the app it is called Quire.
 
-[![Watch the 2-minute video: why Quire, what it does, and how it compares with VS Code, Cursor and Claude Code](site/demo.webp)](https://andesprit.com/quire-writer/demo.mp4)
+[![A page of a long document in Quire, with the agent's changes marked in red and the printed page beside it](site/app.webp)](https://andesprit.com/quire-writer/)
 
-Watch the [2-minute video](https://andesprit.com/quire-writer/demo.mp4): the chat, review of every change, Cmd+K,
-autocomplete, your own agent, Grammarly, themes, and how Quire compares with VS Code, Cursor and Claude Code.
+Try the red marks on [the website](https://andesprit.com/quire-writer/). It works in the page, with no download.
 
-![Quire in its four own themes: Series, Galley, Coupon and Slate](site/themes.webp)
-
-- New project: pick Typst, LaTeX, Quarto or Markdown, then a folder. It gets a starter file
-  (`main.typ`, `main.tex`, `index.qmd` or `main.md`) that shows how that kind of document
-  looks. A file already there is never replaced. "Open project" opens an existing folder.
-- Start page, while no project is open: the projects you opened last (click one to open it),
-  what this computer has for the previews, the exports and the agent, which agents can start
-  here, and where autocomplete comes from.
+- One page: your text is a sheet, the preview is the sheet beside it. In a long document the
+  page edges on both sides show how far you are and, in red, where the agent changed
+  something; click one to go there. A key shows at once, on page 1 and on page 200.
+- Find anything (Cmd+P): files, headings and every command in one box. Type / on an empty line
+  to insert a heading, a table, an equation and more.
+- New document: pick Markdown, Typst, LaTeX, Quarto or Smart, then a folder. It gets a starter
+  file (`main.typ`, `main.tex`, `index.qmd` or `main.md`) that shows how that kind of document
+  looks. A file already there is never replaced. "Open a folder you already have" does what it says.
+- Smart documents: Markdown with a reader beside it. A Comments tab sits next to the preview.
+  Tell the reader what the document is for (the brief), put the cursor in a paragraph and
+  click Ask (or press Cmd+Alt+M). A voice leaves a comment on the words it is about, and may
+  propose a rewrite to accept or discard. Reply to a comment to talk it through, and resolve
+  it when done. Voices: Inkling, Staff engineer, Editor, Investor, Professor, and your own
+  (Manage voices). Comments use the Edits model. They are kept in `.quire/smart/` in the
+  project, so the document stays plain Markdown, and they follow the file when you rename or
+  delete it. Any Markdown file can take comments: press Cmd+Alt+M in a paragraph.
+- Start page, while no folder is open: the kinds of document, the folders you opened last, and
+  the agent. What is missing on this computer shows only when something is missing.
 - Chat bar: ask the agent to write or change things in your folder.
 - Cmd+K on selected text: ask for an edit of just that part.
-- Rewrite menu: select text and a small menu shows under it (or press Cmd+.): Formal,
-  Scientific, Friendly, Standard, or Other to say what you want. The new text shows in a
+- Rewrite menu: select text and a small menu shows under it (or press Cmd+.): bold, italic,
+  link and citation, then Formal, Scientific, Friendly, Standard, or Other to say what you want. The new text shows in a
   small window with its changed words marked; Replace puts it in, Discard leaves your text
   as it was. It uses the Edits model, like Cmd+K.
-- Autocomplete: grey text after you pause typing, Tab to accept. Toggle in the top bar.
-  Click Autocomplete in the status bar to choose its model and change its instructions.
+- Autocomplete: grey text after you pause typing, Tab to accept. The ... menu
+  at the top right turns it off, chooses its model and changes its instructions.
 - Every AI feature has its own model, in its own settings: your agent (ACP), an API
   (OpenAI-compatible, such as Groq or Ollama, or Anthropic-compatible), or Apple's model on
   the Mac itself (macOS 26 with Apple Intelligence on). Autocomplete, Suggestions and Edits
-  (Cmd+K and the rewrite menu) are set from the status bar, the chat from the button under
+  (Cmd+K and the rewrite menu) are set from the ... menu, the chat from the button under
   its message box. With an API or Apple's model the chat only answers: it cannot change files.
   Apple's model reads about 3,000 words at a time and is weaker at proofreading than the others.
 - Suggestions: mistakes underlined in red, as in Grammarly. Click one, or put the cursor on
-  it and press Cmd+., to apply the fix or dismiss it. Off until you turn it on: click
-  Suggestions in the status bar. It has its own instructions. The whole file is checked,
+  it and press Cmd+., to apply the fix or dismiss it. Off until you turn it on:
+  Suggestions in the ... menu. It has its own instructions. The whole file is checked,
   then each paragraph again when it changes. Math, code, comments and markup are never
   underlined.
-- Track changes: every change the agent makes shows as a change to review.
-  Accept or reject each one, edit it before you accept, or use
+- Track changes: the agent marks your page as an editor does, in red: words taken out are
+  struck through, new words are underlined. Accept or reject each paragraph in the margin (or
+  Cmd+Return and Cmd+Option+Return), and take a decision back with Cmd+Z. Your own typing is
+  never marked. Changes you have not decided wait for you after you quit. Or use
   "Restore files to before this message" in the chat to undo a whole turn.
+- Reasons: put the cursor on a red mark and the bar below says why the agent made it, in one
+  sentence. Changes of the same kind can be decided together ("14 changes to commas").
+- Writing rules: turn down the same kind of change three times and Quire offers one rule in plain
+  words, such as "Do not change my commas." The rules are a list in `writing-rules.md` in your
+  project. The agent gets them with the chat, Cmd+K, the rewrite menu and suggestions. Write your own there too.
 - Live preview, next to the editor:
   - Typst: tinymist. Click text in the preview to jump to it in the editor; the preview
     follows the caret when it moves to another line.
@@ -46,24 +62,22 @@ autocomplete, your own agent, Grammarly, themes, and how Quire compares with VS 
     TeX Live, or else Tectonic). Chapters with `% !TEX root = main.tex` show the main file.
   - Quarto: `quarto preview`, which renders again on every save.
   - Markdown: drawn as you type, with math. No install needed.
-  - PDF, Word or HTML (buttons at the top of the preview), for each kind of document. Typst
-    and LaTeX start as PDF, Quarto and Markdown as HTML; each kind remembers its choice. The
+  - PDF, Word or Web (buttons under the preview), for each kind of document. Typst
+    and LaTeX start as PDF, Quarto and Markdown as a web page; each kind remembers its choice. The
     other views are the export, made again on every save. Quarto and Markdown as PDF need Quarto.
   - The export button next to them saves the document in the format the preview shows.
-- Outline: the open file's headings under the explorer, indented by level, with the section
-  the caret is in highlighted. Click one to go there. Drag a heading, or press Alt+Up / Alt+Down
-  on it, to move the whole section with its subsections; one Cmd+Z undoes the move.
-- Labels: a list under the explorer of every label in the project (Typst `<name>`, LaTeX
+- Outline, under the files: the open file's headings with their word counts, and the section you are
+  in marked. Click one to go there. Drag a heading, or press Alt+Up / Alt+Down on it, to move the
+  whole section with its subsections; Alt+Shift+Left / Right changes its level. One Cmd+Z takes it back.
+- Labels: a list under the outline of every label in the project (Typst `<name>`, LaTeX
   `\label{name}`, Quarto `{#sec-name}`), how often it is used, and which ones nothing refers
   to. Click one to go to it. Uses that match no label (or, when a `.bib` file is found, no
-  citation key) are listed at the top as "Points nowhere"; citations are judged only when a
-  bibliography is found.
-  To rename a label everywhere, press F2 on its row (or with the caret on it in the text, or run
-  "Rename label..." from the quick input): every definition and use in the files of that language
-  changes at once and shows as changes to review. Nothing is written if a file changed on disk.
-- Cite by DOI or arXiv ID (formatting bar): adds the paper to your `.bib` file and the
+  citation key) are listed first as "Points nowhere", with the key you probably meant.
+  Press F2 on a label to give it a new name in every file at once, as changes to review.
+  Typing `@` or `\ref{` offers the labels and citation keys of the project.
+- Cite by DOI or arXiv ID (Cmd+P or /): adds the paper to your `.bib` file and the
   citation at the cursor (`@key`, `\cite{key}` or `[@key]`). Needs the internet (doi.org).
-- Export (button at the right of the file tab): the whole document as PDF or Word, or as
+- Export (button under the preview): the whole document as PDF or Word, or as
   OpenDocument, web page, e-book, Markdown, LaTeX or Typst. PDF comes from Typst built into
   the app (Typst), your TeX (LaTeX) or Quarto (Quarto, Markdown); Quarto documents get the
   other formats from Quarto, the rest from Pandoc (or the copy inside Quarto). Citations
@@ -71,18 +85,28 @@ autocomplete, your own agent, Grammarly, themes, and how Quire compares with VS 
 - One look for documents: web pages and Word files from Typst, LaTeX and Markdown, and the
   Markdown preview, set the text in a book face with clean headings, tinted tables, quotes
   and code. Quarto documents keep Quarto's look and their own settings.
-- Explorer: new file, new folder, rename (F2), delete (moves to the macOS Trash), right-click menu.
-- Quick open: Cmd+P finds project files by name or path; Cmd+Shift+P (or `>`) finds commands, settings and preview formats.
-- Search in the project: Cmd+Shift+F (or the search button) finds a word, phrase, citation key or label in every file, grouped by file; Enter or a click opens the result with the match selected.
-- Find in the open file: Cmd+F (or the search button), Enter / Shift+Enter and Cmd+G /
-  Cmd+Shift+G to move between matches. Match case or whole words; Cmd+Option+F opens
-  Replace and Replace All. Escape returns to the text.
-- Saving: auto save (default) or manual with Cmd+S; switch in the status bar. With auto save
-  off, a dot marks unsaved changes and the app asks before closing them.
-- Formatting bar: headings, bold, italic, math, lists, links, citations, footnotes, figures,
-  tables, in the markup of the open file's language. A narrow editor wraps it onto two rows.
-- Color themes (button at the bottom of the left bar): VS Code Dark Modern and Light Modern,
-  and Quire's own Series, Galley, Coupon and Slate.
+- Files (Cmd+Shift+E goes to them and back to the text; arrows move in the list): new file, new folder, rename (F2), move by dragging, delete (moves to the
+  macOS Trash), right-click menu (or Shift+F10). Links and paths in other files follow a rename or a move.
+- Go anywhere: Cmd+P finds files, headings and commands. In it, > shows only commands (also
+  Cmd+Shift+P), @ only headings (Cmd+Shift+O) and # only labels. Cmd+[ goes back to the place before.
+- Search in all files (Cmd+Shift+F) and replace in all of them, as changes to review, with one Undo.
+- Find in the open file (Cmd+F), with Enter or Cmd+G for the next match; Cmd+Option+F also replaces.
+- Problems: what stops a Typst or LaTeX document from compiling is underlined in the text and
+  counted under the page. F8 goes to the next one, Alt+Enter applies the fix when there is one.
+  Before an export the app says what is still wrong.
+- Pictures: paste one, or drag it from Finder. It goes into `figures/` and a figure block into the text.
+- Focus mode (Cmd+Shift+Return): the page alone, with a writing goal if you set one.
+- Earlier versions of a file (the ... menu): compare them with the text now and put one back.
+- Saving: auto save (default) or manual with Cmd+S; switch in the ... menu. The window always
+  says if the text is saved, and nothing closes or replaces text the disk does not have
+  without asking, also when you quit from the Dock or log out. A save changes only the lines you
+  changed: Windows line endings stay as they are. If the open file is deleted by another app, one click puts it back.
+- Formatting: headings, bold, italic, math, lists, links, citations, footnotes, figures and
+  tables, in the markup of the open file's language, from Cmd+P, / or their shortcuts.
+- Looks (the ... menu): Quire light and dark, which follow the system, then Series, Coupon,
+  Slate, VS Code Light and VS Code Dark. The preview of a web page is dark in a dark look; what
+  you export is always white.
+- Every shortcut in one list: Cmd+Shift+/.
 - Updates itself: a new version installs in the background and opens at the next start.
   Quire > Check for Updates looks right away.
 
@@ -118,6 +142,8 @@ It goes online only for these:
   are kept with the app's settings on your Mac, not encrypted.
 - Suggestions, if you turn them on: the whole open file goes to the model you choose, then
   each paragraph you change.
+- Smart documents, when you click Ask or reply: the brief, the voice, the paragraph and the
+  document around it (up to about 12,000 characters) go to the Edits model.
 - Apple's model runs on your Mac: nothing is sent anywhere.
 - Starting an agent the first time: `npx` or `uvx` download it from npm or PyPI.
 - Citations by DOI or arXiv ID: one request to doi.org.
@@ -143,8 +169,8 @@ mkdir -p build/bin && cp "$(which tinymist)" build/bin/tinymist-aarch64-apple-da
 cargo run --manifest-path src-tauri/Cargo.toml -- sample
 ```
 
-It opens the app in its own window, with the `sample` folder. Use "New project" or "Open
-project" for your own. The page is built into the program: after changing `web/`, run
+It opens the app in its own window, with the `sample` folder. Press Cmd+P for a new document
+or another folder. The page is built into the program: after changing `web/`, run
 `npm run build` there again before `cargo run`.
 
 Checks: `cd web && npm run check` (types and self-checks) and
@@ -196,13 +222,13 @@ The workflow needs these repository secrets:
   on-device model. build-app.sh builds it, and the Mac app carries it next to tinymist. Agents come from `agents.json`, a copy
   of the ACP registry. With flow-atelier installed, `atelier harness sync` writes a newer
   copy that the app uses instead. An agent that quits on its own is started again, unless it
-  quits within 30 seconds of starting; then a click on it in the status bar starts it.
-- `src-tauri/templates/`: the starter files of "New project", built into the program.
-- `web/`: the page. `main.ts` is the editor, `format.ts` the formatting bar, `chat.ts` the
-  chat and `ui.ts` small shared helpers. The editor is a plain text field, so Grammarly and the
-  spellchecker work in it; a colored copy of the text is drawn behind it (`web/highlight.ts`).
-  Track changes use the diff from `@codemirror/merge`. `web/markdown.ts` draws the Markdown
-  preview (marked and KaTeX), `web/pdf.ts` the PDFs (pdf.js), `web/docx.ts` the Word files
+  quits within 30 seconds of starting; then a click on Agent in the top bar starts it.
+- `src-tauri/templates/`: the starter files of a new document, built into the program.
+- `web/`: the page. `main.ts` connects everything, `editor.ts` is the text (CodeMirror 6, which
+  draws only the lines on screen), `marks.ts` the red marks, `why.ts` the reasons beside them, `edges.ts` the page edges,
+  `box.ts` the search box and the / menu, `format.ts` the markup of each language, `chat.ts`
+  the chat and `ui.ts` small shared helpers. `web/markdown.ts` draws the Markdown preview
+  (marked and KaTeX) one block at a time (`blocks.ts`), `web/pdf.ts` the PDFs (pdf.js), `web/docx.ts` the Word files
   (docx-preview) and `web/html.ts` the web pages.
 
 ## Contributing
@@ -218,7 +244,7 @@ GPL-3.0-or-later. See `LICENSE`.
 ## Credits
 
 - Icons: [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, CC BY 4.0.
-- Manuscript font: [iA Writer Quattro](https://github.com/iaolo/iA-Fonts) by Information Architects, SIL Open Font License 1.1.
+- Manuscript font: [Literata](https://github.com/googlefonts/literata) by TypeTogether, SIL Open Font License 1.1.
 - Markdown: [marked](https://github.com/markedjs/marked), MIT. Math: [KaTeX](https://katex.org), MIT.
 - PDF: [pdf.js](https://github.com/mozilla/pdf.js) by Mozilla, Apache 2.0.
 - Typst preview: [tinymist](https://github.com/Myriad-Dreamin/tinymist), Apache 2.0, bundled with the app.

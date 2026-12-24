@@ -5,40 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Troubleshooting: Quire Writer</title>
 <meta name="description" content="What to do when the agent in Quire Writer does not start, or a preview or export says a tool is missing: the messages you may see and how to fix each one.">
-<meta name="theme-color" content="#060709">
+<meta name="theme-color" content="#e6ebef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12171c" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
-<style>
-.help { padding-top: clamp(56px, 8vw, 104px); padding-bottom: 120px; }
-.help h1 { font-size: clamp(44px, 6.4vw, 84px); line-height: 1; letter-spacing: -0.045em; font-weight: 700; }
-.issues { margin-top: 56px; max-width: 52em; border-bottom: 1px solid var(--line); }
-.issue { padding: 32px 0; border-top: 1px solid var(--line); scroll-margin-top: 84px; }
-.issue h2 { font-size: 25px; line-height: 1.25; letter-spacing: -0.025em; }
-.issue p, .issue ul { margin: 12px 0 0; color: var(--muted); max-width: 40em; }
-.issue b { color: var(--text); font-weight: 600; }
-.issue ul { padding-left: 20px; }
-.issue li + li { margin-top: 10px; }
-.said { font-size: 15.5px; color: var(--faint); }
-.issue code { overflow-wrap: anywhere; color: var(--text); }
-.said code { color: #f2b8b8; }
-</style>
 </head>
 <body>
-<div class="stage" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-
-<div class="band">
-  <div class="wrap top">
-    <a class="brand" href="./"><img src="icon.png" alt="" width="32" height="32">Quire Writer<small>Typst · LaTeX · Quarto · Markdown</small></a>
-    <nav aria-label="Main">
-      <a href="./#ask">Features</a>
-      <a href="./#install">Install</a>
-      <a class="btn" href="https://github.com/Andesprit/quire-writer/releases/latest">Download</a>
-    </nav>
-  </div>
-</div>
+<div class="top"><div class="wrap">
+  <a class="brand" href="./">Quire Writer</a>
+  <nav aria-label="Main">
+    <a href="./#ask">Features</a>
+    <a href="./#install">Install</a>
+    <a class="btn" href="https://github.com/Andesprit/quire-writer/releases/latest">Download</a>
+  </nav>
+</div></div>
 
 <main class="wrap help">
-  <h1>Troubleshooting<em>, step by step.</em></h1>
+  <h1>Troubleshooting</h1>
   <p class="sub">Most problems come from a tool that Quire uses and that is missing or too old. Start with Check Setup in the app. Then find the message you see below.</p>
 
   <div class="issues">
@@ -111,20 +94,18 @@
   </div>
 </main>
 
-<footer class="band foot">
-  <div class="wrap">
-    <span>Quire Writer is free software, under the GPL-3.0-or-later.</span>
-    <nav aria-label="Project">
-      <a href="https://github.com/Andesprit/quire-writer">Source</a>
-      <a href="https://github.com/Andesprit/quire-writer/releases">Releases</a>
-      <a href="troubleshooting.html">Troubleshooting</a>
-      <a href="https://github.com/Andesprit/quire-writer/blob/main/CONTRIBUTING.md">Contributing</a>
-      <a href="https://github.com/Andesprit/quire-writer/blob/main/SECURITY.md">Security</a>
-      <a href="https://github.com/Andesprit/quire-writer#credits">Credits</a>
-      <a class="andesprit-footer-link" href="https://andesprit.com" lang="en"><img class="andesprit-footer-logo" src="assets/andesprit-mark-dark.svg" width="24" height="24" alt="" aria-hidden="true" /><span>copyright andesprit</span></a>
-    </nav>
-  </div>
-</footer>
+<footer><div class="wrap">
+  <span>Quire Writer is free software, under the GPL-3.0-or-later.</span>
+  <nav aria-label="Project">
+    <a href="https://github.com/Andesprit/quire-writer">Source</a>
+    <a href="https://github.com/Andesprit/quire-writer/releases">Releases</a>
+    <a href="troubleshooting.html">Troubleshooting</a>
+    <a href="https://github.com/Andesprit/quire-writer/blob/main/CONTRIBUTING.md">Contributing</a>
+    <a href="https://github.com/Andesprit/quire-writer/blob/main/SECURITY.md">Security</a>
+    <a href="https://github.com/Andesprit/quire-writer#credits">Credits</a>
+    <a class="maker" href="https://andesprit.com" lang="en"><img src="assets/andesprit-mark-dark.svg" width="24" height="24" alt="">copyright andesprit</a>
+  </nav>
+</div></footer>
 
 </body>
 </html>
